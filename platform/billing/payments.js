@@ -11,7 +11,7 @@ export const uuid = (s) =>
   typeof s === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(s);
 function sequence(kind, now) {
   const year = stamp(now).slice(0, 4);
-  run('INSERT INTO b_sequence VALUES(?,?,1) ON CONFLICT(year,kind) DO UPDATE SET last=last+1', [year, kind]);
+  run('INSERT INTO b_sequence VALUES(?,?,1) ON CONFLICT(year,kind) DO UPDATE SET last=b_sequence.last+1', [year, kind]);
   return `${kind}-${year}-${String(get('SELECT last FROM b_sequence WHERE year=? AND kind=?', [year, kind]).last).padStart(6, '0')}`;
 }
 export function invoice(slug, id) {

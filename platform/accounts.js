@@ -20,7 +20,7 @@ import {numberId} from './numberIdentity.js';
 import {
   hashPassword, verifyPassword, passwordProblem, randomId, sixDigitCode, hashOtp, otpMatches,
 } from './crypto.js';
-import { ensureOpen, get, all, run } from './db.js';
+import { ensureOpen, get, all, run, transaction } from './db.js';
 import { OTP, CONSENT, platformSecret, trialDays, dashboardEnabled } from './env.js';
 import { recordAudit } from './audit.js';
 import { rateLimit } from '../src/services/adminPanel.js';
@@ -94,7 +94,8 @@ export function consentStatus(account) {
  * Create a code for `email`. Rate limited per address (not per account, so an
  * attacker cannot spray codes at someone by making accounts).
  */
-export function createOtp({ email, purpose, accountId = null, now = Date.now(), ip = null }) {
+export const createOtp = (input) => transaction(() => createOtpLocked(input));
+function createOtpLocked({ email, purpose, accountId = null, now = Date.now(), ip = null }) {
   ensureOpen();
   const address = normalizeEmail(email);
   const limited = rateLimit(`otp:${address}`, { max: 5, windowMs: 15 * 60000, now: Number(now) });
@@ -136,7 +137,7 @@ export function pendingPurpose({ email, purpose = null, now = Date.now() } = {})
   const stamp = new Date(Number(now)).toISOString();
   const live = (p) => {
     const row = get(
-      'SELECT * FROM otp_codes WHERE email = ? AND purpose = ? ORDER BY created_at DESC LIMIT 1',
+      'SELECT * FROM otp_codes WHERE email = ? AND purpose = ? ORDER BY created_at DESC, (consumed_at IS NULL) DESC, id DESC LIMIT 1',
       [address, p],
     );
     if (!row || row.consumed_at) return null;
@@ -146,7 +147,7 @@ export function pendingPurpose({ email, purpose = null, now = Date.now() } = {})
   };
   if (purpose) return purpose;
   const signup = get(
-    'SELECT * FROM otp_codes WHERE email = ? AND purpose = ? ORDER BY created_at DESC LIMIT 1',
+    'SELECT * FROM otp_codes WHERE email = ? AND purpose = ? ORDER BY created_at DESC, (consumed_at IS NULL) DESC, id DESC LIMIT 1',
     [address, 'signup'],
   );
   // A code that was burned by five wrong guesses is still *this* flow: saying
@@ -156,14 +157,15 @@ export function pendingPurpose({ email, purpose = null, now = Date.now() } = {})
 }
 
 /** Check and (on success) consume a code. Every failure costs an attempt. */
-export function verifyOtp({ email, purpose, code, now = Date.now() }) {
+export const verifyOtp = (input) => transaction(() => verifyOtpLocked(input));
+function verifyOtpLocked({ email, purpose, code, now = Date.now() }) {
   ensureOpen();
   const address = normalizeEmail(email);
   // The *latest* code, used or not: a row that was burned by five wrong guesses
   // and a row that was used correctly are different answers, and a customer who
   // ran out of attempts deserves to be told that instead of "no code".
   const row = get(
-    'SELECT * FROM otp_codes WHERE email = ? AND purpose = ? ORDER BY created_at DESC LIMIT 1',
+    'SELECT * FROM otp_codes WHERE email = ? AND purpose = ? ORDER BY created_at DESC, (consumed_at IS NULL) DESC, id DESC LIMIT 1',
     [address, purpose],
   );
   const stamp = new Date(Number(now)).toISOString();
@@ -390,7 +392,8 @@ export function passwordResetComplete({ email, code, password, now = Date.now() 
  * One trial per WhatsApp number. Returns `trialing:false` rather than throwing:
  * the signup still works, the plan simply starts without the free days.
  */
-export function claimTrial({ accountId, number, now = Date.now() }) {
+export const claimTrial = input => transaction(() => claimTrialInTransaction(input));
+export function claimTrialInTransaction({ accountId, number, now = Date.now() }) {
   ensureOpen();
   const digits = String(number || '').replace(/\D/g, '');
   if (!digits) return { ok: false, trialing: false, reason: 'no_number' };
@@ -399,9 +402,13 @@ export function claimTrial({ accountId, number, now = Date.now() }) {
   if (seen && seen.account_id !== accountId) {
     return { ok: false, trialing: false, reason: 'number_already_trialed' };
   }
+  if (get('SELECT trial_seen FROM accounts WHERE id=?', [accountId])?.trial_seen)
+    return { ok: false, trialing: false, reason: 'account_already_trialed' };
   if (!seen) {
     run('INSERT INTO trial_numbers (number, account_id, granted_at) VALUES (?, ?, ?)', [
-      handle, accountId, new Date(Number(now)).toISOString(),
+      handle,
+      accountId,
+      new Date(Number(now)).toISOString(),
     ]);
   }
   run('UPDATE accounts SET trial_seen = 1 WHERE id = ?', [accountId]);
@@ -440,7 +447,7 @@ export function exportAccount(accountId, { now = Date.now() } = {}) {
     })),
     usage: all(
       dashboardEnabled()
-        ? 'SELECT slug tenant,substr(day,1,7) month,kind,SUM(tokens) tokens,SUM(calls) calls FROM r_usage WHERE hour=-1 AND slug IN (SELECT slug FROM tenants WHERE account_id=?) GROUP BY slug,month,kind'
+        ? 'SELECT slug tenant,substr(day,1,7) AS month,kind,SUM(tokens) tokens,SUM(calls) calls FROM r_usage WHERE hour=-1 AND slug IN (SELECT slug FROM tenants WHERE account_id=?) GROUP BY slug,month,kind'
         : 'SELECT tenant, month, kind, SUM(total_tokens) AS tokens, COUNT(*) AS calls FROM usage_events WHERE tenant IN (SELECT slug FROM tenants WHERE account_id = ?) GROUP BY tenant, month, kind',
       [accountId]
     ),

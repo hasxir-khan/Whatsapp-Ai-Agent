@@ -3,7 +3,8 @@ import { entitlementsFor } from './billing/subscriptions.js';
 import { billingBanner } from './billing/leases.js';
 // Read model only. None of the customer or operator pages opens a worker DB,
 // consumes a journal, or queries usage_events. All list queries are bounded.
-import { all, get } from './db.js';
+import { lastVerification } from './storage/security.js';
+import { all, get, dbHealth } from './db.js';
 import { bounds } from './reportStore.js';
 import { workerFreshness, staleBefore } from './reportFreshness.js';
 import { planForTenant, monthlyAllowanceLeft } from './plans.js';
@@ -247,7 +248,7 @@ export function dashboard(slug, name, q = new URLSearchParams(), { owner = false
     }))
       group(
         id,
-        `SELECT ${id === 'monthly' ? column + ' month' : column},${usageAgg} FROM r_usage WHERE hour=-1 AND ${span} GROUP BY ${column} ORDER BY ${['daily', 'monthly'].includes(id) ? column + ' DESC' : 'SUM(tokens) DESC,' + column}`,
+        `SELECT ${id === 'monthly' ? column + ' AS month' : column},${usageAgg} FROM r_usage WHERE hour=-1 AND ${span} GROUP BY ${column} ORDER BY ${['daily', 'monthly'].includes(id) ? column + ' DESC' : 'SUM(tokens) DESC,' + column}`,
       );
   }
   if (name === 'analytics') {
@@ -389,6 +390,7 @@ export function operatorOverview(q, now = new Date()) {
       staleWorkers: fleet.stale, missingWorkers: fleet.missing },
     metrics: { activeTenants: fleet.active },
     tables: {
+      database: {rows: [databaseStatus()]},
       tenants: { rows, page: off / PAGE_SIZE + 1, more: tenants.length > PAGE_SIZE },
       providerTotals: {
         rows: all(
@@ -396,5 +398,18 @@ export function operatorOverview(q, now = new Date()) {
         ),
       },
     },
+  };
+}
+
+function databaseStatus() {
+  const h = dbHealth(),
+    v = h.engine === 'postgres' ? lastVerification() : null;
+  return {
+    engine: h.engine,
+    status: h.ok ? 'available' : 'unavailable',
+    latencyMs: h.latencyMs,
+    pool: h.pool ? `${h.pool.open - h.pool.idle}/${h.pool.max} in use; ${h.pool.waiting} waiting` : '—',
+    verification: v?.status || 'not recorded',
+    ageSeconds: v?.ageSeconds ?? null,
   };
 }

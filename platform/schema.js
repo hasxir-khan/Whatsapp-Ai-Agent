@@ -1,10 +1,8 @@
 // platform/schema.js
-// The platform's own tables. One schema, two dialects.
-//
-// SQLite is what runs today (sql.js, like the bot — no native modules). Every
-// statement is written so the Postgres version is a mechanical swap rather than
-// a rewrite: text ids, ISO-8601 timestamps in TEXT, no dialect-only functions in
-// queries, and placeholders converted by db.js when the dialect is `postgres`.
+// SQLite migrations keep the original file format and sql.js upgrade path.
+// The historical schemaStatements('postgres') preview remains for callers that
+// inspect placeholder/identity syntax; never execute it. The real PG schema,
+// ACLs and upgrade history are in storage/migrations/*.sql.
 
 const SQLITE = [
   `CREATE TABLE IF NOT EXISTS accounts (

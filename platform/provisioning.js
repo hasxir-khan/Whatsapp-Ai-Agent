@@ -1,3 +1,4 @@
+import { claimTrialInTransaction } from './accounts.js';
 import { billingEnabled } from './env.js';
 import { initCatalog } from './billing/catalog.js';
 import { accountCapacity, openSubscription, subscription, warnLimit } from './billing/subscriptions.js';
@@ -22,9 +23,9 @@ import { eraseBilling } from './billing/privacy.js';
 
 import { numberId } from './numberIdentity.js';
 import crypto from 'node:crypto';
-import { get, all, run, transaction, billingTransaction } from './db.js';
+import { get, all, run, transaction, billingTransaction, dialect } from './db.js';
 import { recordAudit, notify } from './audit.js';
-import { applyEntitlements, startTrial, defaultPlan } from './plans.js';
+import { applyEntitlements, startTrial, defaultPlan, planForTenant } from './plans.js';
 import { validSlug as validateSlug } from '../src/services/validation.js';
 
 const STEPS = ['allocate', 'create', 'secrets', 'profile', 'entitlements', 'finalise'];
@@ -163,15 +164,57 @@ function setProgress(slug, { status, step, error = null, extra = {} }) {
  * Create the tenant record (step 0). Safe to call twice: the second call returns
  * the row that already exists.
  */
-export function beginProvisioning({ accountId, slug, name, number, template = null, planId = null, now = Date.now() }) {
-  const existing = getTenant(slug);
-  if (existing) return { ok: true, tenant: existing, created: false };
-  const stamp = new Date(Number(now)).toISOString();
-  transaction(() => {
+export function beginProvisioning({
+  accountId,
+  slug,
+  name,
+  number,
+  template = null,
+  planId = null,
+  now = Date.now(),
+  enforceLegacyLimit = false,
+}) {
+  // Seed outside this transaction; publishing a catalog version takes its own lock.
+  if (billingEnabled()) initCatalog(now);
+  return transaction(() => {
+    const existing = getTenant(slug);
+    if (existing) {
+      if (existing.account_id !== accountId) return { ok: false, error: 'slug_taken' };
+      if (existing.number !== businessNumberId(number))
+        return { ok: false, error: 'bad_number', message: 'Use the original business number.' };
+      return { ok: true, tenant: existing, created: false };
+    }
+    // Check before reserving the slug, under the same lock as the insert. A
+    // different slug/number for the same account still consumes its capacity.
+    if (billingEnabled()) {
+      const cap = accountCapacity(accountId);
+      if (cap.used >= Math.min(cap.tenants, cap.numbers)) {
+        const first = get('SELECT slug FROM tenants WHERE account_id=? ORDER BY created_at LIMIT 1', [
+          accountId,
+        ]);
+        if (first) warnLimit(first.slug, 'numbers');
+        return { ok: false, error: 'plan_limit', status: 409 };
+      }
+    } else if (enforceLegacyLimit) {
+      const tenants = tenantsForAccount(accountId);
+      const limit = tenants.length ? Number(planForTenant(tenants[0].slug)?.plan?.limits?.numbers) || 1 : 1;
+      if (tenants.length >= limit)
+        return {
+          ok: false,
+          status: 409,
+          error: 'plan_limit',
+          entitlement: 'numbers',
+          limit,
+          used: tenants.length,
+          message: `Your plan covers ${limit} WhatsApp number${limit === 1 ? '' : 's'}. Upgrade to add another assistant.`,
+        };
+    }
+    const stamp = new Date(Number(now)).toISOString();
+    if (numberOwner(number)) return { ok: false, error: 'number_in_use' };
     run(
       `INSERT INTO tenants (slug, account_id, name, number, plan_id, status, provision_step, template, created_at, updated_at)
        VALUES (?, ?, ?, ?, ?, 'provisioning', 0, ?, ?, ?)`,
-      [slug, accountId, name, businessNumberId(number), planId, template, stamp, stamp]
+      [slug, accountId, name, businessNumberId(number), planId, template, stamp, stamp],
     );
     run('INSERT INTO memberships (account_id, slug, role, created_at) VALUES (?, ?, ?, ?)', [
       accountId,
@@ -179,8 +222,8 @@ export function beginProvisioning({ accountId, slug, name, number, template = nu
       'owner',
       stamp,
     ]);
+    return { ok: true, tenant: getTenant(slug), created: true };
   });
-  return { ok: true, tenant: getTenant(slug), created: true };
 }
 
 /**
@@ -198,6 +241,7 @@ export async function provisionTenant({
   hours = '',
   currency = 'PKR',
   slug: wantedSlug = null,
+  enforceLegacyLimit = false,
   profileDraft = null,
   ip = null,
   now = Date.now(),
@@ -224,16 +268,7 @@ export async function provisionTenant({
   }
   if (!validateSlug(slug)) return { ok: false, error: 'bad_slug' };
 
-  if (billingEnabled() && !getTenant(slug)) {
-    initCatalog(now);
-    const cap = accountCapacity(accountId);
-    if (cap.used >= Math.min(cap.tenants, cap.numbers)) {
-      const first = get('SELECT slug FROM tenants WHERE account_id=? ORDER BY created_at LIMIT 1', [accountId]);
-      if (first) warnLimit(first.slug, 'numbers');
-      return { ok: false, error: 'plan_limit', status: 409 };
-    }
-  }
-  const begun = beginProvisioning({ accountId, slug, name, number: digits, template, now });
+  const begun = beginProvisioning({ accountId, slug, name, number: digits, template, now, enforceLegacyLimit });
   if (!begun.ok) return begun;
   const tenant = begun.tenant;
   if (tenant.account_id !== accountId) return { ok: false, error: 'slug_taken' };
@@ -311,32 +346,45 @@ export async function provisionTenant({
         if (!applied.ok) throw new Error(`entitlements_failed:${applied.error || 'unknown'}`);
         setProgress(slug, { status: 'provisioning', step: index + 1 });
       } else if (step === 'finalise') {
-        const planRow = getTenant(slug);
-        const plan = planRow.plan_id || defaultPlan()?.id || 'free';
-        const trial = billingEnabled()
+        const billingTrial = billingEnabled()
           ? { plan: 'free', trialEndsAt: openSubscription(slug, { now }).trial_end }
-          : startTrial({ slug, accountId, number: digits, now, trialing: true });
-        if (billingEnabled()) run('UPDATE tenants SET trial_ends_at=? WHERE slug=?', [trial.trialEndsAt, slug]);
-        run('UPDATE tenants SET plan_id = ?, status = ?, provision_error = NULL, updated_at = ? WHERE slug = ?', [
-          trial.plan || plan,
-          'provisioned',
-          new Date(Number(now)).toISOString(),
-          slug,
-        ]);
-        run('UPDATE tenants SET provision_step = ? WHERE slug = ?', [STEPS.length, slug]);
-        recordAudit({
-          action: 'tenant_provisioned',
-          accountId,
-          tenant: slug,
-          detail: { plan: trial.plan, template: template || null },
-          ip,
-        });
-        notify({
-          accountId,
-          tenant: slug,
-          kind: 'provisioning',
-          title: 'Your assistant is ready to set up',
-          body: 'Finish the setup wizard, then connect your WhatsApp number.',
+          : null;
+        transaction(() => {
+          if (getTenant(slug).provision_step >= STEPS.length) return;
+          const planRow = getTenant(slug);
+          const plan = planRow.plan_id || defaultPlan()?.id || 'free';
+          const trial =
+            billingTrial ||
+            startTrial({
+              slug,
+              accountId,
+              number: digits,
+              now,
+              trialing:
+                dialect() !== 'postgres' ||
+                claimTrialInTransaction({ accountId, number: digits, now }).trialing,
+            });
+          if (billingEnabled())
+            run('UPDATE tenants SET trial_ends_at=? WHERE slug=?', [trial.trialEndsAt, slug]);
+          run(
+            'UPDATE tenants SET plan_id = ?, status = ?, provision_error = NULL, updated_at = ? WHERE slug = ?',
+            [trial.plan || plan, 'provisioned', new Date(Number(now)).toISOString(), slug],
+          );
+          run('UPDATE tenants SET provision_step = ? WHERE slug = ?', [STEPS.length, slug]);
+          recordAudit({
+            action: 'tenant_provisioned',
+            accountId,
+            tenant: slug,
+            detail: { plan: trial.plan, template: template || null },
+            ip,
+          });
+          notify({
+            accountId,
+            tenant: slug,
+            kind: 'provisioning',
+            title: 'Your assistant is ready to set up',
+            body: 'Finish the setup wizard, then connect your WhatsApp number.',
+          });
         });
       }
     } catch (err) {
@@ -436,18 +484,26 @@ async function removeStoppedTenant(slug, accountId, ip, stop, guard) {
   if (accountId && tenant.account_id !== accountId) return { ok: false, error: 'not_owner' };
   if (guard && !guard()) return { ok: false, error: 'export_or_final_state_required' };
   const adminModule = await admin();
-  let removedFiles = false;
+  const { eraseReports } = await import('./reportStore.js');
   try {
     await stop(slug);
-    if (guard && !guard()) return { ok: false, error: 'export_or_final_state_required' };
-    adminModule.deleteTenantFromPanel(slug, slug);
-    removedFiles = true;
   } catch (err) {
     if (err.message !== 'not_found') return { ok: false, error: 'tenant_cleanup_failed' };
   }
-  (await import('./reportStore.js')).eraseReports(slug);
   const forget = subscription(slug) ? billingTransaction : transaction;
   return forget(() => {
+    // A renewal in another PG connection may have won while the worker was
+    // stopping. Hold the same financial writer lock for the final guard and
+    // unlink, before removing either the mount or its database records.
+    if (guard && !guard()) return { ok: false, error: 'export_or_final_state_required' };
+    let removedFiles = false;
+    try {
+      adminModule.deleteTenantFromPanel(slug, slug);
+      removedFiles = true;
+    } catch (err) {
+      if (err.message !== 'not_found') return { ok: false, error: 'tenant_cleanup_failed' };
+    }
+    eraseReports(slug);
     eraseBilling(slug);
     run('DELETE FROM tenants WHERE slug = ?', [slug]);
     run('DELETE FROM memberships WHERE slug = ?', [slug]);

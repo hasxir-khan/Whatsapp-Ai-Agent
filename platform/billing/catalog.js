@@ -28,7 +28,7 @@ export function initCatalog(now = Date.now()) {
         limits: trialLimits,
         features: ['liveInbox'],
       },
-      now
+      now, true
     );
 }
 const hydrate = (r) => r && { ...JSON.parse(r.spec), version: r.version, revision: r.revision };
@@ -49,7 +49,7 @@ function words(s, max = 80) {
   );
   return s.trim();
 }
-export function publishPlan(input, now = Date.now()) {
+export function publishPlan(input, now = Date.now(), onlyIfMissing = false) {
   const { plan, limits, offers } = input;
   need(/^[a-z][a-z0-9-]{1,32}$/.test(plan) && typeof plan === 'string', 'invalid_plan');
   const trial = plan === 'free';
@@ -71,7 +71,7 @@ export function publishPlan(input, now = Date.now()) {
     spec.limits[k] = bounded(
       limits?.[k],
       ['tenants', 'numbers', 'history_days', 'dashboard_days'].includes(k) ? 1 : 0,
-      k === 'dashboard_days' ? 90 : 1000000
+      k === 'dashboard_days' ? 90 : 1000000,
     );
   need(offers && typeof offers === 'object' && !Array.isArray(offers), 'invalid_prices');
   for (const [months, price] of Object.entries(offers)) {
@@ -81,11 +81,13 @@ export function publishPlan(input, now = Date.now()) {
   need(trial ? !Object.keys(offers).length : !offered || Object.keys(offers).length > 0, 'prices_required');
   need(
     Array.isArray(input.features) && input.features.every((k) => FEATURE_KEYS.includes(k)),
-    'invalid_features'
+    'invalid_features',
   );
   spec.features = [...new Set(input.features.map((k) => FEATURE_ALIASES[k] || k))];
   return transaction(() => {
-    const revision = (latest(plan)?.revision || 0) + 1;
+    const old = latest(plan);
+    if (onlyIfMissing && old) return old;
+    const revision = (old?.revision || 0) + 1;
     run('INSERT INTO b_plan(plan,revision,spec,at) VALUES(?,?,?,?)', [
       plan,
       revision,
@@ -114,36 +116,38 @@ export function settings() {
   return { ...defaults, ...JSON.parse(get('SELECT value FROM b_config WHERE id=1')?.value || '{}') };
 }
 export function configure(patch) {
-  const v = settings();
-  for (const [key, lo, hi] of [
-    ['graceDays', 0, 30],
-    ['retentionDays', 1, 365],
-    ['deleteWaitDays', 1, 90],
-    ['proofDays', 1, 365],
-    ['cacheHours', 1, 168],
-    ['pendingHours', 1, 168],
-    ['taxBps', 0, 10000],
-  ])
-    if (key in patch) v[key] = bounded(patch[key], lo, hi);
-  if ('methods' in patch) {
-    need(Array.isArray(patch.methods) && patch.methods.length <= 6, 'invalid_methods');
-    v.methods = patch.methods.map((m) => {
-      const method = words(m.method, 40),
-        receiver = words(m.receiver || ''),
-        alias = words(m.alias || ''),
-        tail = String(m.tail || '');
-      need(method && (alias || receiver) && (!tail || /^\d{4}$/.test(tail)), 'invalid_method');
-      return Object.fromEntries(Object.entries({ method, receiver, alias, tail }).filter(([, s]) => s));
-    });
-  }
-  for (const key of ['terms', 'refunds', 'taxLabel'])
-    if (key in patch) v[key] = words(patch[key], key === 'taxLabel' ? 30 : 500);
-  if ('retainAccounting' in patch) {
-    need(typeof patch.retainAccounting === 'boolean', 'invalid_option');
-    v.retainAccounting = patch.retainAccounting;
-  }
   return transaction(() => {
-    run('INSERT OR REPLACE INTO b_config VALUES(1,?)', [JSON.stringify(v)]);
+    const v = settings();
+    for (const [key, lo, hi] of [
+      ['graceDays', 0, 30],
+      ['retentionDays', 1, 365],
+      ['deleteWaitDays', 1, 90],
+      ['proofDays', 1, 365],
+      ['cacheHours', 1, 168],
+      ['pendingHours', 1, 168],
+      ['taxBps', 0, 10000],
+    ])
+      if (key in patch) v[key] = bounded(patch[key], lo, hi);
+    if ('methods' in patch) {
+      need(Array.isArray(patch.methods) && patch.methods.length <= 6, 'invalid_methods');
+      v.methods = patch.methods.map((m) => {
+        const method = words(m.method, 40),
+          receiver = words(m.receiver || ''),
+          alias = words(m.alias || ''),
+          tail = String(m.tail || '');
+        need(method && (alias || receiver) && (!tail || /^\d{4}$/.test(tail)), 'invalid_method');
+        return Object.fromEntries(Object.entries({ method, receiver, alias, tail }).filter(([, s]) => s));
+      });
+    }
+    for (const key of ['terms', 'refunds', 'taxLabel'])
+      if (key in patch) v[key] = words(patch[key], key === 'taxLabel' ? 30 : 500);
+    if ('retainAccounting' in patch) {
+      need(typeof patch.retainAccounting === 'boolean', 'invalid_option');
+      v.retainAccounting = patch.retainAccounting;
+    }
+    run('INSERT INTO b_config VALUES(1,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value', [
+      JSON.stringify(v),
+    ]);
     recordAudit({ action: 'billing_policy_updated' });
     return v;
   });

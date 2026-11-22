@@ -1,6 +1,7 @@
+import { dispatchReports, stopReportWorker } from './storage/report-dispatch.js';
 import crypto from 'node:crypto';
 import path from 'node:path';
-import { ensureOpen, all, get, run, transaction, flush } from './db.js';
+import { batch, dialect, all, get, run, transaction, flush } from './db.js';
 import { consumeUsageJournal, validKeyRef } from '../src/services/usageEvents.js';
 import {
   cleanPerson,
@@ -33,14 +34,6 @@ export function purgeReports(slug, now = new Date()) {
   run('DELETE FROM r_state WHERE slug=? AND at<?', [slug, cutoff]);
   for (const col of ['last_call', 'last_success'])
     run(`UPDATE r_cursor SET ${col}=NULL WHERE slug=? AND ${col}<?`, [slug, cutoff]);
-}
-function batch(sql, rows) {
-  const st = ensureOpen().prepare(sql);
-  try {
-    for (const row of rows) st.run(row);
-  } finally {
-    st.free();
-  }
 }
 // Replace whole buckets, never blindly add snapshot totals. Compare generation
 // time *and* digest: a changed prior date replaces that date, an old replay
@@ -131,9 +124,9 @@ export function importReports(slug, lines, now = new Date()) {
         );
         imported++;
       } else duplicates++;
-      run('INSERT OR REPLACE INTO r_days VALUES(?,?,?,?,?)', [...pre, at, digest, +(r.eventsComplete === true)]);
+      run('INSERT INTO r_days VALUES(?,?,?,?,?) ON CONFLICT(slug,day) DO UPDATE SET at=excluded.at,digest=excluded.digest,events_complete=excluded.events_complete', [...pre, at, digest, +(r.eventsComplete === true)]);
       if (r.current && (!state || at >= state.at))
-        run('INSERT OR REPLACE INTO r_state VALUES(?,?,?,?)', [
+        run('INSERT INTO r_state VALUES(?,?,?,?) ON CONFLICT(slug) DO UPDATE SET zone=excluded.zone,at=excluded.at,current=excluded.current', [
           slug,
           r.zone,
           at,
@@ -146,6 +139,10 @@ export function importReports(slug, lines, now = new Date()) {
 // A high-water mark on increasing insert id, NOT event time. This catches
 // late arrivals. One SQL transaction includes both upserts and its cursor.
 export function refreshMeter(slug, now = new Date()) {
+  // Read the high-water mark only AFTER acquiring the PG writer lock.
+  return dialect()==='postgres' ? transaction(()=>meter(slug,now,fn=>fn())) : meter(slug,now,transaction);
+}
+function meter(slug,now,commit) {
   const { zone, earliest, today } = bounds(slug, now);
   let cursor = get('SELECT * FROM r_cursor WHERE slug=?', [slug]);
   const reset = cursor && cursor.zone !== zone;
@@ -244,7 +241,7 @@ export function refreshMeter(slug, now = new Date()) {
       meter.set(day + who, [slug, day, who]);
     }
   }
-  transaction(() => {
+  commit(() => {
     batch(
       'UPDATE usage_events SET event_uid=?,conversation=?,error_category=?,model=?,agent=?,provider=? WHERE tenant=? AND id=?',
       legacy,
@@ -254,7 +251,7 @@ export function refreshMeter(slug, now = new Date()) {
       del('r_meter', slug);
     }
     batch(
-      `INSERT INTO r_usage VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO UPDATE SET ${['calls', 'tokens', 'estimated', 'errors', 'ms', 'prompt', 'completion'].map((k) => `${k}=${k}+excluded.${k}`).join(',')},last_error_at=MAX(last_error_at,excluded.last_error_at)`,
+      `INSERT INTO r_usage VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(slug,hour,day,provider,model,agent,kind,slot,version,key_id,category) DO UPDATE SET ${['calls', 'tokens', 'estimated', 'errors', 'ms', 'prompt', 'completion'].map((k) => `${k}=r_usage.${k}+excluded.${k}`).join(',')},last_error_at=CASE WHEN r_usage.last_error_at IS NULL OR excluded.last_error_at>r_usage.last_error_at THEN excluded.last_error_at ELSE r_usage.last_error_at END`,
       [...acc.values()].map((v) => [
         ...v.dims,
         v.calls,
@@ -267,8 +264,8 @@ export function refreshMeter(slug, now = new Date()) {
         v.lastError,
       ]),
     );
-    batch('INSERT OR IGNORE INTO r_meter VALUES(?,?,?)', meter.values());
-    run('INSERT OR REPLACE INTO r_cursor VALUES(?,?,?,?,?,?)', [
+    batch('INSERT INTO r_meter VALUES(?,?,?) ON CONFLICT DO NOTHING', meter.values());
+    run('INSERT INTO r_cursor VALUES(?,?,?,?,?,?) ON CONFLICT(slug) DO UPDATE SET id=excluded.id,zone=excluded.zone,at=excluded.at,last_call=excluded.last_call,last_success=excluded.last_success', [
       slug,
       rows.at(-1)?.id || 0,
       zone,
@@ -313,7 +310,7 @@ export function startReportImporter() {
     try {
       for (const { slug } of all('SELECT slug FROM tenants')) {
         try {
-          await reconcileTenant(slug);
+          if(dialect()==='postgres')await dispatchReports('reconcile',slug);else await reconcileTenant(slug);
         } catch {
           console.warn('Dashboard import deferred; previous rollups retained.');
         }
@@ -329,6 +326,7 @@ export function startReportImporter() {
   timer.unref();
 }
 export function stopReportImporter() {
+  stopReportWorker();
   clearTimeout(first);
   clearInterval(timer);
   timer = null;

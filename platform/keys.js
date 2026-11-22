@@ -26,7 +26,7 @@ import { planForTenant } from './plans.js';
 //     consent in the request, has a hard call cap, and its result can block a
 //     model until the owner overrides it explicitly.
 
-import { get, all, run, flush } from './db.js';
+import { get, all, run, flush, transaction } from './db.js';
 import { meterKeyForTenant, platformKeyUsage } from './usage.js';
 import { providerIds, provider as providerInfo, isSupportedModel, defaultModel, helpFor, keyShapeProblem } from './models.js';
 import {
@@ -161,7 +161,8 @@ function freeSlot(slug, provider) {
  * Add one key for one provider. The value is encrypted before it reaches the
  * database, and the answer is the public row — last four, not the key.
  */
-export function addKey({ slug, accountId = null, provider, key, ip = null, now = Date.now() } = {}) {
+export const addKey = (input) => transaction(() => addKeyLocked(input));
+function addKeyLocked({ slug, accountId = null, provider, key, ip = null, now = Date.now() } = {}) {
   const unusable = secretUsable();
   if (unusable) return unusable;
 
@@ -222,7 +223,8 @@ export function addKey({ slug, accountId = null, provider, key, ip = null, now =
 }
 
 /** Rotate a key in place: same slot, new value, version+1, old envelope gone. */
-export function replaceKey({ slug, keyId, key, accountId = null, ip = null, now = Date.now() } = {}) {
+export const replaceKey = (input) => transaction(() => replaceKeyLocked(input));
+function replaceKeyLocked({ slug, keyId, key, accountId = null, ip = null, now = Date.now() } = {}) {
   const unusable = secretUsable();
   if (unusable) return unusable;
   const row = getKey(slug, keyId);
@@ -257,7 +259,8 @@ export function replaceKey({ slug, keyId, key, accountId = null, ip = null, now 
 }
 
 /** Revoke: the envelope stays for the audit trail? No — it is destroyed. */
-export function revokeKey({ slug, keyId, accountId = null, ip = null, now = Date.now() } = {}) {
+export const revokeKey = (input) => transaction(() => revokeKeyLocked(input));
+function revokeKeyLocked({ slug, keyId, accountId = null, ip = null, now = Date.now() } = {}) {
   const row = getKey(slug, keyId);
   if (!row) return { ok: false, status: 404, error: 'not_found' };
   if (row.status === 'revoked') return { ok: true, key: publicKey(row), alreadyRevoked: true };

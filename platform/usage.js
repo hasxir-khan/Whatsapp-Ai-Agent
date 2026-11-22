@@ -1,3 +1,4 @@
+import { looksLikeNumber } from './storage/privacy.js';
 // platform/usage.js
 // What the assistant actually spent, per tenant — the data Part 2 draws.
 //
@@ -19,7 +20,7 @@ import { safeUsageLabels, bounds, replayIdentity } from './reportContext.js';
 import { tenantMeterKey } from './meterIdentity.js';
 import { alias, masked } from '../src/services/reportContract.js';
 import path from 'node:path';
-import { get, all, run, lastId, flush } from './db.js';
+import { dialect, transaction as eventTransaction, get, all, run, lastId, flush } from './db.js';
 import { conversationId, setUsageRecorder, consumeUsageJournal, validKeyRef } from '../src/services/usageEvents.js';
 
 const installSalt = () => get('SELECT salt FROM number_identity_salt').salt;
@@ -43,7 +44,7 @@ function retained(slug,{month,from,to}={}) {
   return [String(slug),first,last];
 }
 function cachedGroups(slug, group, opts, sort='total_tokens DESC') {
-  return all(`SELECT ${group},${ROLLUP}${CACHE} GROUP BY ${group} ORDER BY ${sort}`,retained(slug,opts));
+  return all(`SELECT ${group},${ROLLUP}${CACHE} GROUP BY ${group.split(' AS ')[0]} ORDER BY ${sort}`,retained(slug,opts));
 }
 function dayOf(iso) {
   return String(iso).slice(0, 10);
@@ -63,6 +64,9 @@ export function record(event = {}) {
 }
 
 function writeEvent(event, fromWorker) {
+  return dialect()==='postgres' ? eventTransaction(()=>insertEvent(event,fromWorker)) : insertEvent(event,fromWorker);
+}
+function insertEvent(event,fromWorker) {
   const tenant = String(event.tenant || '').trim();
   if (!tenant) return { ok: false, error: 'no_tenant' };
   const reporting = dashboardEnabled();
@@ -74,6 +78,12 @@ function writeEvent(event, fromWorker) {
   else if (event.chatKey) conversation = conversationId(event.chatKey, tenantMeterKey(salt, tenant));
   else if (event.conversation) conversation = alias(event.conversation, tenantMeterKey(salt, tenant), 'chat');
   let uid = String(event.uid || event.eventUid || '').slice(0, 40) || null;
+  // Legacy meter dimensions remain readable, but never persist phone-like
+  // labels or prose supplied by a worker even when dashboards are switched off.
+  if(!reporting && [uid,event.provider,event.agent,event.model,event.errorCategory].some(v=>looksLikeNumber(v)||/\s/.test(v||''))){
+    const id=replayIdentity(tenant,uid,conversation,event.errorCategory,salt||installSalt());
+    uid=id.uid;event={...event,...id,...safeUsageLabels(tenant,event.provider,event.model,event.agent)};
+  }
   if (reporting) {
     const id = replayIdentity(
       tenant,
@@ -196,7 +206,7 @@ export function daily(slug, { from = null, to = null } = {}) {
 
 export function monthly(slug, { from = null, to = null } = {}) {
   if (dashboardEnabled())
-    return cachedGroups(slug, 'substr(day,1,7)', { from, to }, '1').map(({ ['substr(day,1,7)']: month, ...r }) => ({
+    return cachedGroups(slug, 'substr(day,1,7) AS month', { from, to }, '1').map(({ month, ...r }) => ({
       ...r,
       month,
       bucket: month,

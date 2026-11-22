@@ -2,6 +2,9 @@
 // key values, fingerprints, account IDs or tenant slugs in the result.
 import fs from 'node:fs';
 import { STALE_MINUTES, staleBefore } from './reportFreshness.js';
+import { backend } from './storage/config.js';
+import { verifySecurity } from './storage/security.js';
+import { createPostgres } from './storage/postgres.js';
 import { readSnapshot } from './db.js';
 import { platformDbFile, billingEnabled, platformEnabled, dashboardEnabled, platformSecret, secureOrigin, transportProblem } from './env.js';
 import { keySecretProblem, tenantTokenProblem, decryptValue } from './crypto.js';
@@ -97,12 +100,24 @@ export function diagnostics(rows, { checkMounts = false } = {}) {
 
 /** A CLI must never open a *second writable instance* of a live sql.js DB. */
 export async function doctorDiagnostics() {
+  if (platformEnabled() && backend() === 'postgres') {
+    const security = await verifySecurity({ short: true });
+    if (!security.ok) return { ...diagnostics(), ok: false, errors: ['db_security'] };
+    const db = createPostgres();
+    try {
+      const database = await db.health();
+      return { ...(await readSnapshot((rows) => diagnostics(rows, { checkMounts: true }))), database };
+    } finally {
+      await db.close();
+    }
+  }
   const file = platformDbFile();
   if (!platformEnabled() || !fs.existsSync(file)) return diagnostics();
   return readSnapshot((rows) => diagnostics(rows, { checkMounts: true }), file);
 }
 
 export const remedy = {
+  db_security: 'Run platform:verify-db-security with the restricted app identity; check TLS and database grants.',
   tenant_token_missing: 'PLATFORM_TENANT_TOKEN is missing for a managed assistant. Restore its original private token; see Backups and secrets.',
   tenant_token_weak: 'A managed PLATFORM_TENANT_TOKEN is weak or reused. Follow Backups and secrets for a coordinated rotation.',
   tenant_token_mismatch: 'PLATFORM_TENANT_TOKEN differs between the platform and a tenant mount. Stop that worker and restore a matched pair.',

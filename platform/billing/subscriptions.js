@@ -12,6 +12,8 @@ export function openSubscription(slug, { legacy = false, now = Date.now() } = {}
   if (old) return old;
   initCatalog(now);
   return transaction(() => {
+    const existing = subscription(slug);
+    if (existing) return existing;
     const t = get('SELECT * FROM tenants WHERE slug=?', [slug]);
     need(t, 'not_found', 404);
     const v = latest('free'),
@@ -25,7 +27,7 @@ export function openSubscription(slug, { legacy = false, now = Date.now() } = {}
     const end = legacy ? t.trial_ends_at || at : stamp(+new Date(now) + (eligible ? v.trialDays : 0) * DAY);
     const state = end > at ? 'trialing' : 'paused';
     if ((eligible || (legacy && t.trial_ends_at)) && t.number) {
-      run('INSERT OR IGNORE INTO trial_numbers VALUES(?,?,?)', [t.number, t.account_id, at]);
+      run('INSERT INTO trial_numbers VALUES(?,?,?) ON CONFLICT DO NOTHING', [t.number, t.account_id, at]);
       run('UPDATE accounts SET trial_seen=1 WHERE id=?', [t.account_id]);
     }
     run('INSERT INTO b_sub VALUES(?,?,?,?,?,?,0,0)', [sid, slug, at, end, v.version, state]);
@@ -156,7 +158,7 @@ export function addEvent(
 }
 export function queue(sid, kind, object, channel = 'email', now = Date.now()) {
   const id = [sid, kind, object, channel].join(':');
-  run('INSERT OR IGNORE INTO b_delivery(id,sid,kind,channel,object,at) VALUES(?,?,?,?,?,?)', [
+  run('INSERT INTO b_delivery(id,sid,kind,channel,object,at) VALUES(?,?,?,?,?,?) ON CONFLICT DO NOTHING', [
     id,
     sid,
     kind,

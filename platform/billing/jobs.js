@@ -104,32 +104,31 @@ export async function deliverBilling(time = null, send = sendMail) {
     at = stamp(clock());
   const rows = all(
     "SELECT d.*,s.slug FROM b_delivery d JOIN b_sub s ON s.sid=d.sid WHERE channel!='whatsapp' AND state IN ('queued','sending') AND (lease IS NULL OR lease<=?) ORDER BY d.rowid LIMIT 100",
-    [at]
+    [at],
   );
   for (const row of rows) {
     const now = clock();
-    const claimed = get('SELECT state,lease,attempts FROM b_delivery WHERE id=?', [row.id]);
-    if (!claimed || !['queued', 'sending'].includes(claimed.state) || claimed.lease > at) continue;
-    const e = entitlementsFor(row.slug, now);
-    if (!e) continue;
-    if (!stillRelevant(row, e, now)) {
-      run("UPDATE b_delivery SET state='obsolete' WHERE id=?", [row.id]);
-      continue;
-    }
-    const account = get(
-      'SELECT a.id,a.email FROM accounts a JOIN tenants t ON t.account_id=a.id WHERE t.slug=?',
-      [row.slug]
-    );
-    if (!account) continue;
-    const to = row.channel === 'operator' ? process.env.PLATFORM_BILLING_OPERATOR_EMAIL : account.email;
-    const url =
-      (platformPublicUrl() || '').replace(/\/$/, '') +
-      (row.channel === 'operator' ? '/platform/operator/billing' : '/platform/billing/' + row.slug);
-    const text = deliveryText(row.kind, e);
     const lease = stamp(+new Date(now) + 10 * 60000);
-    transaction(() => {
+    // Claim and recheck relevance on the same database client/lock. In
+    // particular a stale sweep must not mark a newly requeued reminder obsolete.
+    const claim = transaction(() => {
+      const current = get('SELECT state,lease,attempts FROM b_delivery WHERE id=?', [row.id]);
+      if (!current || !['queued', 'sending'].includes(current.state) || current.lease > stamp(now))
+        return null;
+      const e = entitlementsFor(row.slug, now);
+      if (e?.sid !== row.sid) return null;
+      if (!stillRelevant(row, e, now)) {
+        run("UPDATE b_delivery SET state='obsolete',lease=NULL WHERE id=?", [row.id]);
+        return null;
+      }
+      const account = get(
+        'SELECT a.id,a.email FROM accounts a JOIN tenants t ON t.account_id=a.id WHERE t.slug=?',
+        [row.slug],
+      );
+      if (!account) return null;
+      const text = deliveryText(row.kind, e);
       run("UPDATE b_delivery SET state='sending',lease=?,attempts=attempts+1 WHERE id=?", [lease, row.id]);
-      if (row.state === 'queued' && row.channel !== 'operator')
+      if (current.state === 'queued' && row.channel !== 'operator')
         notify({
           accountId: account.id,
           tenant: row.slug,
@@ -138,13 +137,26 @@ export async function deliverBilling(time = null, send = sendMail) {
           body: text,
           now,
         });
+      return {
+        text,
+        attempts: current.attempts,
+        to: row.channel === 'operator' ? process.env.PLATFORM_BILLING_OPERATOR_EMAIL : account.email,
+      };
     });
+    if (!claim) continue;
+    const { text, attempts, to } = claim;
+    const url =
+      (platformPublicUrl() || '').replace(/\/$/, '') +
+      (row.channel === 'operator' ? '/platform/operator/billing' : '/platform/billing/' + row.slug);
     try {
       let attachments;
       if (row.kind === 'receipt') {
         const p = paymentCard(row.slug, row.object);
-        if (p.reversed) {
-          run("UPDATE b_delivery SET state='obsolete' WHERE id=?", [row.id]);
+        if (!p || p.reversed) {
+          run(
+            "UPDATE b_delivery SET state='obsolete',lease=NULL WHERE id=? AND state='sending' AND lease=?",
+            [row.id, lease],
+          );
           continue;
         }
         const pdf = await documentPDF(row.slug, 'receipts', p.id);
@@ -152,9 +164,21 @@ export async function deliverBilling(time = null, send = sendMail) {
       }
       const checkAt = clock(),
         fresh = entitlementsFor(row.slug, checkAt);
-      if (fresh?.sid !== row.sid || !stillRelevant(row, fresh, checkAt)) continue;
+      if (
+        fresh?.sid !== row.sid ||
+        !stillRelevant(row, fresh, checkAt) ||
+        !get("SELECT 1 FROM b_delivery WHERE id=? AND state='sending' AND lease=? AND lease>?", [
+          row.id,
+          lease,
+          stamp(checkAt),
+        ])
+      )
+        continue;
       if (!to && row.channel === 'operator') {
-        run("UPDATE b_delivery SET state='queue_notice' WHERE id=?", [row.id]);
+        run(
+          "UPDATE b_delivery SET state='queue_notice',lease=NULL WHERE id=? AND state='sending' AND lease=?",
+          [row.id, lease],
+        );
         continue;
       }
       const key = createHash('sha256').update(row.id).digest('hex');
@@ -164,20 +188,23 @@ export async function deliverBilling(time = null, send = sendMail) {
         text: text + '\n' + url,
         attachments,
         idempotencyKey: key,
-        billingSid: e.sid,
+        billingSid: row.sid,
       });
       if (!result?.ok) throw Error('delivery_unavailable');
-      run("UPDATE b_delivery SET state='sent',lease=NULL WHERE id=? AND lease=?", [row.id, lease]);
+      run("UPDATE b_delivery SET state='sent',lease=NULL WHERE id=? AND state='sending' AND lease=?", [
+        row.id,
+        lease,
+      ]);
     } catch {
       // A lease recovers a crashed sender; a known failure gets exponential backoff.
       // Keep the intent and its idempotency key across restarts, even after the cap.
-      const delay = Math.min(24 * 3600000, 600000 * 2 ** Math.min(8, claimed.attempts));
+      const delay = Math.min(24 * 3600000, 600000 * 2 ** Math.min(8, attempts));
       transaction(() =>
         run("UPDATE b_delivery SET lease=? WHERE id=? AND state='sending' AND lease=?", [
           stamp(+new Date(clock()) + delay),
           row.id,
           lease,
-        ])
+        ]),
       );
     }
   }

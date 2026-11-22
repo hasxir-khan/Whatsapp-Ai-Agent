@@ -7,6 +7,7 @@
 //      looks like prose from a conversation is dropped;
 //   2. bookkeeping never breaks the action it is recording.
 
+import { looksLikeNumber } from './storage/privacy.js';
 import { get, all, run, lastId } from './db.js';
 
 const MAX_TEXT = 200;
@@ -37,6 +38,7 @@ export function forbiddenKey(key) {
 function cleanValue(value, depth = 0) {
   if (value === null || value === undefined) return null;
   if (typeof value === 'number' || typeof value === 'boolean') return value;
+  if (looksLikeNumber(value)) return '[redacted]';
   if (typeof value === 'string') return value.slice(0, MAX_TEXT);
   if (Array.isArray(value)) return depth > 1 ? null : value.slice(0, 10).map((v) => cleanValue(v, depth + 1));
   if (typeof value === 'object') {
@@ -56,6 +58,7 @@ function cleanValue(value, depth = 0) {
 
 export function sanitiseDetail(detail) {
   if (detail === null || detail === undefined) return null;
+  if (looksLikeNumber(detail)) return '[redacted]';
   if (typeof detail === 'string') return detail.slice(0, MAX_TEXT);
   try {
     const cleaned = cleanValue(detail);

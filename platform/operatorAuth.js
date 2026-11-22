@@ -5,7 +5,7 @@ import { safeEqual, rateLimit } from '../src/services/adminPanel.js';
 import { keySecretProblem } from './crypto.js';
 import { cookies } from './session.js';
 import { secureOrigin } from './env.js';
-import { get, run, billingTransaction as durable } from './db.js';
+import { dialect, get, run, billingTransaction as durable } from './db.js';
 import { clientIp, readJsonBody, sendJson, sendHtml } from './http.js';
 import { page } from './views.js';
 import { recordAudit } from './audit.js';
@@ -134,6 +134,11 @@ function authenticate({ credential, code }, now, ip) {
   // Single durable guard for the single operator identity, including attempts
   // across IPs and worker restarts. Check and consume an OTP without yielding.
   const row = get('SELECT * FROM operator_guard WHERE id=1');
+  const dbTime = (ms) => (dialect() === 'postgres' ? new Date(ms).toISOString() : ms);
+  if (row && dialect() === 'postgres') {
+    row.since = Date.parse(row.since);
+    row.locked_until = Date.parse(row.locked_until);
+  }
   if (row?.locked_until > now) return 429;
   const seed = totpKey();
   let step = -1;
@@ -142,22 +147,28 @@ function authenticate({ credential, code }, now, ip) {
       const current = Math.floor(now / 30000);
       step =
         [current, current - 1, current + 1].find(
-          (s) => s >= 0 && s > (row?.last_step ?? -1) && matchesStep(decodeSeed(seed), s, code)
+          (s) => s >= 0 && s > (row?.last_step ?? -1) && matchesStep(decodeSeed(seed), s, code),
         ) ?? -1;
     }
     if (!seed || step >= 0) {
-      run('INSERT OR REPLACE INTO operator_guard VALUES(1,0,0,0,?)', [seed ? step : -1]);
+      run(
+        'INSERT INTO operator_guard VALUES(1,?,0,?,?) ON CONFLICT(id) DO UPDATE SET since=excluded.since,failures=excluded.failures,locked_until=excluded.locked_until,last_step=excluded.last_step',
+        [dbTime(0), dbTime(0), seed ? step : -1],
+      );
       return 200;
     }
   }
   const within = row?.failures > 0 && now - row.since < WINDOW;
   const failures = (within ? row.failures : 0) + 1;
-  run('INSERT OR REPLACE INTO operator_guard VALUES(1,?,?,?,?)', [
-    within ? row.since : now,
-    failures,
-    failures >= 5 ? now + WINDOW : 0,
-    row?.last_step ?? -1,
-  ]);
+  run(
+    'INSERT INTO operator_guard VALUES(1,?,?,?,?) ON CONFLICT(id) DO UPDATE SET since=excluded.since,failures=excluded.failures,locked_until=excluded.locked_until,last_step=excluded.last_step',
+    [
+      dbTime(within ? row.since : now),
+      failures,
+      dbTime(failures >= 5 ? now + WINDOW : 0),
+      row?.last_step ?? -1,
+    ],
+  );
   recordAudit({ action: failures >= 5 ? 'operator_locked' : 'operator_login_failed', ip, ok: false, now });
   return failures >= 5 ? 429 : 401;
 }

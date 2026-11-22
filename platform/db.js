@@ -1,11 +1,11 @@
 // platform/db.js
 // The platform's own database. Separate file, separate process from any bot.
 //
-// Engine: sql.js (SQLite compiled to wasm) — the same choice the bot makes, for
-// the same reason: no native build step. toDialect() can translate placeholders
-// and the core schema has a Postgres DDL variant. There is no Postgres driver,
-// connection pool or port of the SQLite-specific report queries in this adapter.
-
+// SQLite remains the default single-file writer. Only the PG boundary opens a pool.
+import { backend } from './storage/config.js';
+import { placeholders } from './storage/sql.js';
+import { legacyConnection } from './storage/legacy.js';
+let pg = null;
 import { billingSchema } from './billing/schema.js';
 import { draftMetadata } from './draftMetadata.js';
 import { writeTenantUndo } from '../src/services/adminPanel.js';
@@ -22,25 +22,27 @@ let SQL = null;
 let db = null;
 let file = null;
 let saveTimer = null;
+let borrowed = false;
+let sqliteQueue = Promise.resolve();
 
 export function dialect() {
-  return String(process.env.PLATFORM_DB_DIALECT || 'sqlite').toLowerCase();
+  return backend();
 }
 
 /** `?` → `$1, $2, …` for Postgres. Exported so the conversion is testable. */
 export function toDialect(sql, target = dialect()) {
   if (target !== 'postgres') return sql;
-  let n = 0;
-  return String(sql).replace(/\?/g, () => `$${(n += 1)}`);
+  return placeholders(String(sql));
 }
 
 function ensure() {
+  if (borrowed) throw Error('sqlite_transaction_in_progress');
   if (!db) throw new Error('platform_db_not_ready');
   return db;
 }
 
 export function isOpen() {
-  return !!db;
+  return !!db || !!pg;
 }
 
 export function currentFile() {
@@ -50,19 +52,40 @@ export function currentFile() {
 /** Operator tools inspect a snapshot without creating, migrating or periodically
  * flushing the live writer's file. The callback must complete synchronously. */
 export async function readSnapshot(fn, target = platformDbFile()) {
-  const engine = SQL || await initSqlJs();
+  if (backend() === 'postgres') {
+    const snapshot = legacyConnection({ readOnly: true });
+    try {
+      snapshot.invoke('begin', { readOnly: true });
+      return fn((sql, params = []) => snapshot.invoke('all', { sql, params }));
+    } finally {
+      snapshot.close();
+    }
+  }
+  const engine = SQL || (await initSqlJs());
   const copy = new engine.Database(fs.readFileSync(target));
   try {
     return fn((query, params = []) => {
-      const stmt = copy.prepare(query), rows = [];
-      try { stmt.bind(params); while (stmt.step()) rows.push(stmt.getAsObject()); return rows; }
-      finally { stmt.free(); }
+      const stmt = copy.prepare(query),
+        rows = [];
+      try {
+        stmt.bind(params);
+        while (stmt.step()) rows.push(stmt.getAsObject());
+        return rows;
+      } finally {
+        stmt.free();
+      }
     });
-  } finally { copy.close(); }
+  } finally {
+    copy.close();
+  }
 }
 
 /** Open (or create) the platform database and apply the schema. */
 export async function initPlatformDb({ file: target = platformDbFile() } = {}) {
+  if (backend() === 'postgres') {
+    pg ||= legacyConnection();
+    return pg;
+  }
   if (db && file === target) return db;
   if (db) closePlatformDb();
   ensurePlatformDir();
@@ -81,7 +104,7 @@ export async function initPlatformDb({ file: target = platformDbFile() } = {}) {
   let compact = false;
   db.run('BEGIN');
   try {
-    for (const statement of schemaStatements(dialect())) db.run(statement);
+    for (const statement of schemaStatements('sqlite')) db.run(statement);
     if (version < 2) {
       for (const statement of MIGRATIONS) {
         try {
@@ -101,7 +124,7 @@ export async function initPlatformDb({ file: target = platformDbFile() } = {}) {
       db.run(`PRAGMA user_version = ${SCHEMA_VERSION}`);
     }
     db.run(
-      'CREATE TABLE IF NOT EXISTS operator_guard(id INTEGER PRIMARY KEY,since INTEGER,failures INTEGER,locked_until INTEGER,last_step INTEGER)'
+      'CREATE TABLE IF NOT EXISTS operator_guard(id INTEGER PRIMARY KEY,since INTEGER,failures INTEGER,locked_until INTEGER,last_step INTEGER)',
     );
     for (const statement of billingSchema) db.run(statement);
     if (!all('PRAGMA table_info(b_delivery)').some((c) => c.name === 'attempts'))
@@ -110,7 +133,7 @@ export async function initPlatformDb({ file: target = platformDbFile() } = {}) {
     const installSalt = migrateNumbers(db);
     compact = migrateMeterIdentities(db, installSalt) || compact;
     for (const r of all(
-      "SELECT slug,token,before FROM settings_undo WHERE before!='tenant-backup' ORDER BY created_at"
+      "SELECT slug,token,before FROM settings_undo WHERE before!='tenant-backup' ORDER BY created_at",
     )) {
       try {
         writeTenantUndo(r.slug, r.token, r.before);
@@ -160,6 +183,8 @@ export async function initPlatformDb({ file: target = platformDbFile() } = {}) {
 
 /** Throwing guard for synchronous code paths: routes open the database first. */
 export function ensureOpen() {
+  if (borrowed) throw Error('sqlite_transaction_in_progress');
+  if (pg) return pg;
   if (!db) throw new Error('platform_db_not_ready');
   return db;
 }
@@ -171,7 +196,7 @@ export async function ensurePlatformDb() {
 }
 
 function save(force = false, durable = false) {
-  if (!db || !file) return false;
+  if (!db || !file || borrowed) return false;
   try {
     const bytes = Buffer.from(db.export());
     // sql.js reopens its connection on export, resetting connection pragmas.
@@ -198,19 +223,30 @@ function save(force = false, durable = false) {
 }
 
 export function flush() {
+  if (pg) return true; // each autocommit/transaction is already durable
   return save(true);
 }
 
 export function closePlatformDb() {
-  if (db) { save(true); db.close(); }
-  db = null;
-  file = null;
+  if (borrowed) throw Error('sqlite_transaction_in_progress');
+  if (pg) {
+    const active = pg;
+    pg = null;
+    active.close();
+  }
+  if (db) {
+    save(true);
+    db.close();
+  }
+  clearInterval(saveTimer);
+  saveTimer = db = file = null;
   return true;
 }
 
 /** Everything the platform reads or writes goes through these four. */
 export function all(sql, params = []) {
-  const stmt = ensure().prepare(toDialect(sql, dialect()));
+  if (pg) return pg.invoke('all', { sql, params });
+  const stmt = ensure().prepare(sql);
   try {
     stmt.bind(params);
     const rows = [];
@@ -229,14 +265,17 @@ export function run(sql, params = []) {
   // sql.js refuses `undefined` with a message that says nothing about where it
   // came from; this turns that into a usable error without hiding it.
   for (let i = 0; i < params.length; i += 1) {
-    if (params[i] === undefined) throw new Error(`platform_db_undefined_param:${i}:${String(sql).slice(0, 60)}`);
+    if (params[i] === undefined)
+      throw new Error(`platform_db_undefined_param:${i}:${String(sql).slice(0, 60)}`);
   }
+  if (pg) return pg.invoke('run', { sql, params }) > 0;
   ensure().run(sql, params);
   return true;
 }
 
 /** Last inserted rowid for the autoincrement tables. */
 export function lastId() {
+  if (pg) return pg.invoke('last');
   const row = get('SELECT last_insert_rowid() AS id');
   return row ? Number(row.id) : null;
 }
@@ -246,6 +285,20 @@ export function lastId() {
  * whole unit back and the caller decides what to tell the user.
  */
 export function transaction(fn, { durable = false } = {}) {
+  if (pg) {
+    pg.invoke('begin');
+    try {
+      const v = fn();
+      if (v?.then) throw Error('async_callback_requires_async_adapter');
+      pg.invoke('commit');
+      return v;
+    } catch (e) {
+      try {
+        pg.invoke('rollback');
+      } catch {}
+      throw e;
+    }
+  }
   const database = ensure();
   database.run('BEGIN');
   try {
@@ -266,8 +319,72 @@ export function transaction(fn, { durable = false } = {}) {
 
 // A failed flush must not acknowledge money or dispatch its outbox. The in-memory
 // command is still idempotent; retry after restoring the volume.
-export const billingTransaction = fn => transaction(fn,{durable:true});
+export const billingTransaction = (fn) => transaction(fn, { durable: true });
 
+// Async adapter clients share the single SQLite writer. Fence synchronous
+// legacy callers and the export timer while a callback yields; never export
+// an uncommitted sql.js transaction (export reopens the connection).
+export function sqliteTransaction(fn, { readOnly = false, rollback = false } = {}) {
+  const task = sqliteQueue.then(async () => {
+    const raw = ensure();
+    borrowed = true;
+    let active = true;
+    const query = (sql, params = []) => {
+      if (!active) throw Error('transaction_closed');
+      const stmt = raw.prepare(sql),
+        rows = [];
+      try {
+        stmt.bind(params);
+        while (stmt.step()) rows.push(stmt.getAsObject());
+        return { rows, rowCount: stmt.getColumnNames().length ? rows.length : raw.getRowsModified() };
+      } finally {
+        stmt.free();
+      }
+    };
+    try {
+      if (readOnly) raw.run('PRAGMA query_only=ON');
+      raw.run('BEGIN');
+      const result = await fn({ query });
+      raw.run(rollback ? 'ROLLBACK' : 'COMMIT');
+      if (!readOnly && !rollback) {
+        borrowed = false;
+        if (!save(true, true)) throw Error('platform_db_flush_failed');
+      }
+      return result;
+    } catch (e) {
+      try {
+        raw.run('ROLLBACK');
+      } catch {}
+      throw e;
+    } finally {
+      active = false;
+      if (readOnly) raw.run('PRAGMA query_only=OFF');
+      borrowed = false;
+    }
+  });
+  sqliteQueue = task.catch(() => {});
+  return task;
+}
+
+export function batch(sql, iterable) {
+  if (pg) return pg.invoke('batch', { sql, rows: [...iterable] });
+  const stmt = ensure().prepare(sql);
+  try {
+    for (const row of iterable) stmt.run(row);
+  } finally {
+    stmt.free();
+  }
+}
+export function dbHealth() {
+  if (pg) return pg.invoke('health');
+  const a = performance.now();
+  return {
+    engine: 'sqlite',
+    ok: !!get('SELECT 1'),
+    latencyMs: +(performance.now() - a).toFixed(2),
+    pool: null,
+  };
+}
 export default {
   initPlatformDb,
   ensurePlatformDb,

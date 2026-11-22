@@ -1,3 +1,4 @@
+import { dialect, transaction } from './db.js';
 // platform/plans.js
 // Plans are entitlements, not billing. There is no payment code in this folder
 // and `price` is a label the owner edits by hand.
@@ -43,7 +44,7 @@ export function seedPlans() {
   for (const seed of PLAN_SEEDS) {
     const existing = get('SELECT id FROM plans WHERE id = ?', [seed.id]);
     if (existing) continue;
-    run('INSERT INTO plans (id, name, trial_days, price, limits, features, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)', [
+    run('INSERT INTO plans (id, name, trial_days, price, limits, features, created_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING', [
       seed.id,
       seed.name,
       seed.trial_days,
@@ -179,7 +180,10 @@ export function applyEntitlements(slug, planId = null) {
 }
 
 /** Assign a plan by hand (admin panel, support, a paid upgrade later). */
-export function assignPlan({ slug, planId, accountId = null, ip = null, now = Date.now(), extendTrial = false }) {
+export function assignPlan(input) {
+  return dialect() === 'postgres' ? transaction(() => assign(input)) : assign(input);
+}
+function assign({ slug, planId, accountId = null, ip = null, now = Date.now(), extendTrial = false }) {
   if (billingEnabled()) return { ok: false, error: 'billing_operator_required' };
   const plan = getPlan(planId);
   if (!plan) return { ok: false, error: 'unknown_plan', plans: listPlans().map((p) => p.id) };
@@ -312,35 +316,50 @@ export async function expireTrials({ now = Date.now(), stop = null } = {}) {
   );
   const paused = [];
   const { withWorker } = await import('./keys.js');
-  for (const candidate of expired) await withWorker(candidate.slug, async () => {
-    const tenant = get('SELECT * FROM tenants WHERE slug = ?', [candidate.slug]);
-    if (!tenant || tenant.status === 'paused' || !(Date.parse(tenant.trial_ends_at) <= now)) return;
-    const stopFn = stop || stopTenantProcess;
-    let stopped;
-    try { stopped = (await stopFn(tenant.slug))?.ok !== false; } catch { stopped = false; }
-    if (!stopped) { recordAudit({ action: 'trial_stop_failed', tenant: tenant.slug, ok: false }); return; }
-    run('UPDATE tenants SET status = ?, paused_reason = ?, updated_at = ? WHERE slug = ?', [
-      'paused', 'trial_expired', new Date(Number(now)).toISOString(), tenant.slug,
-    ]);
-    // The bot is off, so the message is on the platform — and the audit trail
-    // says exactly what happened, when, and why.
-    notify({
-      accountId: tenant.account_id,
-      tenant: tenant.slug,
-      kind: 'trial_expired',
-      title: 'Your trial has ended — your assistant is paused',
-      body:
-        'Nothing was deleted. Messages are still stored and the settings are intact. ' +
-        'Pick a plan to switch the assistant back on.',
+  for (const candidate of expired)
+    await withWorker(candidate.slug, async () => {
+      const tenant = get('SELECT * FROM tenants WHERE slug = ?', [candidate.slug]);
+      if (!tenant || tenant.status === 'paused' || !(Date.parse(tenant.trial_ends_at) <= now)) return;
+      const stopFn = stop || stopTenantProcess;
+      let stopped;
+      try {
+        stopped = (await stopFn(tenant.slug))?.ok !== false;
+      } catch {
+        stopped = false;
+      }
+      if (!stopped) {
+        recordAudit({ action: 'trial_stop_failed', tenant: tenant.slug, ok: false });
+        return;
+      }
+      transaction(() => {
+        const current = get('SELECT status,trial_ends_at FROM tenants WHERE slug=?', [tenant.slug]);
+        if (current?.status !== tenant.status || current.trial_ends_at !== tenant.trial_ends_at) return;
+        run('UPDATE tenants SET status = ?, paused_reason = ?, updated_at = ? WHERE slug = ?', [
+          'paused',
+          'trial_expired',
+          new Date(Number(now)).toISOString(),
+          tenant.slug,
+        ]);
+        // The bot is off, so the message is on the platform — and the audit trail
+        // says exactly what happened, when, and why.
+        notify({
+          accountId: tenant.account_id,
+          tenant: tenant.slug,
+          kind: 'trial_expired',
+          title: 'Your trial has ended — your assistant is paused',
+          body:
+            'Nothing was deleted. Messages are still stored and the settings are intact. ' +
+            'Pick a plan to switch the assistant back on.',
+        });
+        recordAudit({
+          action: 'trial_expired',
+          accountId: tenant.account_id,
+          tenant: tenant.slug,
+          detail: { stopped, plan: tenant.plan_id },
+        });
+        paused.push({ slug: tenant.slug, stopped });
+      });
     });
-    recordAudit({
-      action: 'trial_expired',
-      accountId: tenant.account_id,
-      tenant: tenant.slug,
-      detail: { stopped, plan: tenant.plan_id },
-    });
-    paused.push({ slug: tenant.slug, stopped });
-  });
   return { paused, checked: expired.length };
 }
 

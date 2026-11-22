@@ -34,16 +34,16 @@ export function eraseBilling(slug, now = Date.now()) {
   if (settings().retainAccounting) {
     const roll = (month, currency, confirmed, refunded) =>
       run(
-        'INSERT INTO b_anonymous VALUES(?,?,?,?) ON CONFLICT(month,currency) DO UPDATE SET confirmed=confirmed+excluded.confirmed,refunded=refunded+excluded.refunded',
+        'INSERT INTO b_anonymous VALUES(?,?,?,?) ON CONFLICT(month,currency) DO UPDATE SET confirmed=b_anonymous.confirmed+excluded.confirmed,refunded=b_anonymous.refunded+excluded.refunded',
         [month, currency, confirmed, refunded]
       );
     for (const r of all(
-      'SELECT substr(confirmed,1,7) month,p.currency,sum(amount) n FROM b_confirmed p JOIN b_invoice i ON i.id=p.invoice WHERE sid=? GROUP BY 1,2',
+      'SELECT substr(confirmed,1,7) AS month,p.currency,sum(amount) n FROM b_confirmed p JOIN b_invoice i ON i.id=p.invoice WHERE sid=? GROUP BY 1,2',
       [s.sid]
     ))
       roll(r.month, r.currency, r.n, 0);
     for (const r of all(
-      'SELECT substr(r.at,1,7) month,r.currency,sum(r.amount) n FROM b_refund r JOIN b_payment p ON p.id=r.payment JOIN b_invoice i ON i.id=p.invoice WHERE sid=? GROUP BY 1,2',
+      'SELECT substr(r.at,1,7) AS month,r.currency,sum(r.amount) n FROM b_refund r JOIN b_payment p ON p.id=r.payment JOIN b_invoice i ON i.id=p.invoice WHERE sid=? GROUP BY 1,2',
       [s.sid]
     ))
       roll(r.month, r.currency, 0, r.n);
@@ -69,7 +69,7 @@ export function eraseBilling(slug, now = Date.now()) {
     'tenant_forgotten',
   ]); // Preserve only month-level counts, not timestamps, ledger IDs or the owner's reasons.
   run(
-    `INSERT INTO b_churn SELECT substr(at,1,7),after_state,count(*) FROM b_transition WHERE sid=? AND after_state IN ('cancel_at_period_end','canceled','deleted') GROUP BY 1,2 ON CONFLICT(month,state) DO UPDATE SET n=n+excluded.n`,
+    `INSERT INTO b_churn SELECT substr(at,1,7),after_state,count(*) FROM b_transition WHERE sid=? AND after_state IN ('cancel_at_period_end','canceled','deleted') GROUP BY 1,2 ON CONFLICT(month,state) DO UPDATE SET n=b_churn.n+excluded.n`,
     [s.sid]
   );
   for (const t of ['b_event', 'b_transition']) run(`DELETE FROM ${t} WHERE sid=?`, [s.sid]);

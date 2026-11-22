@@ -24,7 +24,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { platformEnabled, platformMisconfigured, platformPublicUrl, CONSENT } from './env.js';
-import { ensurePlatformDb, get, all, run } from './db.js';
+import { ensurePlatformDb, get, all, run, dbHealth, dialect } from './db.js';
 import { rateLimit, safeEqual } from '../src/services/adminPanel.js';
 import {
   PLATFORM_HEADERS, isPlatformPath, sendJson, sendHtml, sendText, redirect, readJsonBody, readRawBody, clientIp, userAgent,
@@ -151,8 +151,14 @@ export async function handlePlatformRoute(req, res, url) {
 
   if (pathname === '/api/health' && method === 'GET') {
     if (platformMisconfigured()) return sendJson(res, 503, diagnostics()), true;
-    await ensurePlatformDb();
-    if (!readiness || Date.now() - readiness.at > 15000) readiness = { at: Date.now(), value: diagnostics(all) };
+    try {
+      await ensurePlatformDb();
+      if (!readiness || Date.now() - readiness.at > 15000)
+        readiness = { at: Date.now(), value: { ...diagnostics(all), database: dbHealth() } };
+      if (!readiness.value.database.ok) readiness.value.ok = false;
+    } catch {
+      return sendJson(res, 503, { ok: false, errors: ['database_unavailable'] }), true;
+    }
     return sendJson(res, readiness.value.ok ? 200 : 503, readiness.value), true;
   }
   if (platformMisconfigured()) {
@@ -382,24 +388,8 @@ export async function handlePlatformRoute(req, res, url) {
     const { name, number, template = null, city = '', languages = null, hours = '' } = body.body;
     if (!String(name || '').trim()) return sendJson(res, 400, { error: 'name_required' }), true;
 
-    // How many numbers this account may run is a plan limit, checked before a
-    // folder is created rather than after.
-    const existing = tenantsForAccount(account.id);
-    if (!billingEnabled() && existing.length) {
-      const plan = planForTenant(existing[0].slug)?.plan;
-      const limit = Number(plan?.limits?.numbers) || 1;
-      if (existing.length >= limit) {
-        return sendJson(res, 409, {
-          error: 'plan_limit',
-          entitlement: 'numbers',
-          limit,
-          used: existing.length,
-          message: `Your plan covers ${limit} WhatsApp number${limit === 1 ? '' : 's'}. Upgrade to add another assistant.`,
-        }), true;
-      }
-    }
-
     const result = await provisionTenant({
+      enforceLegacyLimit: true,
       accountId: account.id,
       name: String(name).trim().slice(0, 120),
       number,
@@ -411,16 +401,16 @@ export async function handlePlatformRoute(req, res, url) {
     });
     if (!result.ok) return sendJson(res, result.status || (result.error === 'number_in_use' ? 409 : 400), result), true;
 
-    // The trial is claimed only once there is an assistant to trial, so a failed
-    // setup does not burn the number's free days.
-    const trial = billingEnabled()
-      ? { trialing: entitlementsFor(result.slug)?.state === 'trialing' }
-      : claimTrial({ accountId: account.id, number });
-    if (!trial.trialing && trial.reason === 'number_already_trialed') {
-      // No second free trial on the same number: plan limits, no trial window.
-      run('UPDATE tenants SET trial_ends_at = NULL WHERE slug = ?', [result.slug]);
-    }
-    recordAudit({ action: 'tenant_created', accountId: account.id, tenant: result.slug, ip, detail: { trial: !!trial.trialing } });
+    // Postgres claims the trial in the final provisioning transaction. Keep the
+    // legacy standalone SQLite provisioner unchanged: its HTTP route claims here.
+    const trialing = billingEnabled()
+      ? entitlementsFor(result.slug)?.state === 'trialing'
+      : dialect() === 'postgres'
+        ? !!result.tenant.trial_ends_at
+        : claimTrial({ accountId: account.id, number }).trialing;
+    if (!billingEnabled() && !trialing)
+      run('UPDATE tenants SET trial_ends_at=NULL WHERE slug=?', [result.slug]);
+    recordAudit({ action: 'tenant_created', accountId: account.id, tenant: result.slug, ip, detail: { trial: trialing } });
     const created = tenantsForAccount(account.id).find((t) => t.slug === result.slug);
     return sendJson(res, 201, {
       ok: true,

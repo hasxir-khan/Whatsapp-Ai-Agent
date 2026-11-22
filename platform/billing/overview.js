@@ -89,10 +89,10 @@ export function operations(filter = 'all', now = Date.now(), page = 1) {
     ).n,
   }));
   const revenue = all(
-    `SELECT month,currency,sum(n) confirmed FROM (SELECT substr(confirmed,1,7) month,currency,sum(amount) n FROM b_confirmed GROUP BY 1,2 UNION ALL SELECT month,currency,confirmed n FROM b_anonymous) GROUP BY 1,2 ORDER BY month DESC`
+    `SELECT month,currency,sum(n) confirmed FROM (SELECT substr(confirmed,1,7) AS month,currency,sum(amount) n FROM b_confirmed GROUP BY 1,2 UNION ALL SELECT month,currency,confirmed n FROM b_anonymous) cash_roll GROUP BY 1,2 ORDER BY month DESC`
   );
   const churn = all(
-    "SELECT month,after_state,sum(n) n FROM (SELECT substr(at,1,7) month,after_state,count(*) n FROM b_transition WHERE after_state IN ('cancel_at_period_end','canceled','deleted') GROUP BY 1,2 UNION ALL SELECT month,state,n FROM b_churn) GROUP BY 1,2 ORDER BY month DESC"
+    "SELECT month,after_state,sum(n) n FROM (SELECT substr(at,1,7) AS month,after_state,count(*) n FROM b_transition WHERE after_state IN ('cancel_at_period_end','canceled','deleted') GROUP BY 1,2 UNION ALL SELECT month,state,n FROM b_churn) changes GROUP BY 1,2 ORDER BY month DESC"
   );
   return {
     at,
