@@ -4,6 +4,7 @@
 // of the app sets them, and the same security headers as the dashboard plus a
 // CSP that forbids every external origin (there is no CDN in this product).
 
+import { cookieHeaders } from './legal/cookies.js';
 import { isIP } from 'node:net';
 import { SECURITY_HEADERS } from '../src/services/webAuth.js';
 
@@ -45,7 +46,7 @@ export function sendHtml(res, status, html, extra = {}) {
 
 export function redirect(res, location, cookies = []) {
   const headers = { ...PLATFORM_HEADERS, Location: location, 'Cache-Control': 'no-store' };
-  if (cookies.length) headers['Set-Cookie'] = cookies;
+  if (cookies.length) Object.assign(headers, cookieHeaders(cookies));
   res.writeHead(302, headers);
   res.end();
 }

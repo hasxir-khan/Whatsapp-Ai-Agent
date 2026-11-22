@@ -1,7 +1,7 @@
 // Platform SQL is application-owned; values never enter this compiler. Keep the
 // public '?' API and adapt the small number of engine-specific read expressions.
 export const tables =
-  `accounts sessions otp_codes consents plans tenants memberships tenant_secrets wizard_drafts usage_events platform_audit platform_notifications trial_numbers tenant_keys compatibility_runs settings_undo operator_guard number_identity_salt report_schema r_days r_people r_facts r_cards r_state r_usage r_meter r_cursor b_plan b_config b_sub b_event b_transition b_sequence b_invoice b_review b_payment b_reversal b_proof b_refund b_delivery b_provider_event b_churn b_anonymous`.split(
+  `accounts sessions otp_codes consents plans tenants memberships tenant_secrets wizard_drafts usage_events platform_audit platform_notifications trial_numbers tenant_keys compatibility_runs settings_undo operator_guard number_identity_salt report_schema r_days r_people r_facts r_cards r_state r_usage r_meter r_cursor b_plan b_config b_sub b_event b_transition b_sequence b_invoice b_review b_payment b_reversal b_proof b_refund b_delivery b_provider_event b_churn b_anonymous legal_config legal_releases legal_acceptances`.split(
     ' ',
   );
 const names = new Set([...tables, 'b_card', 'b_confirmed', 'schema_migrations', 'db_canary']);

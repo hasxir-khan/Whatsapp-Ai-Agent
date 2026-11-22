@@ -228,10 +228,24 @@ import { tenantControls } from './controls.js';
       .forEach(function (t) {
         template.appendChild(el('option', { value: t.id, text: t.name }));
       });
+    var dpa = el('input', { type: 'checkbox' });
     var button = el('button', { class: 'primary', type: 'button', text: 'Create' });
     button.addEventListener('click', async function () {
       button.disabled = true;
-      var res = await call('/api/platform/tenants', { body: { name: name.value, number: number.value, template: template.value || null } });
+      if (!dpa.checked) {
+        say('Review and accept the DPA first.', 'bad');
+        button.disabled = false;
+        return;
+      }
+      var res = await call('/api/platform/tenants', {
+        body: {
+          dpa: true,
+          dpaVersion: state.me.consent.versions.dpa,
+          name: name.value,
+          number: number.value,
+          template: template.value || null,
+        },
+      });
       button.disabled = false;
       if (res.status === 200 || res.status === 201) {
         state.chat = []; state.detail = null;
@@ -249,6 +263,16 @@ import { tenantControls } from './controls.js';
       }
     });
     card.appendChild(el('div', { class: 'grid2' }, [name, number, template]));
+    card.appendChild(
+      el('label', {}, [
+        dpa,
+        el('span', { text: ' I accept the ' }),
+        el('a', {
+          href: '/platform/legal/dpa' + (/^v[1-9]\d*$/.test(state.me.consent.versions.dpa) ? '/' + state.me.consent.versions.dpa : ''),
+          text: 'Data Processing Addendum (' + state.me.consent.versions.dpa + ')',
+        }),
+      ]),
+    );
     card.appendChild(el('div', { class: 'row', style: 'margin-top:12px' }, [button]));
     card.appendChild(el('p', { class: 'small', text: 'One WhatsApp number per assistant. A number already in use is refused, not silently reassigned.' }));
     return card;
@@ -768,7 +792,7 @@ import { tenantControls } from './controls.js';
   function accountCard() {
     var card = el('div', { class: 'card', id: 'account-data' });
     card.appendChild(el('h2', { text: 'Your account' }));
-    card.appendChild(el('p', { class: 'small', text: 'Terms v' + state.me.consent.versions.terms + ' · privacy v' + state.me.consent.versions.privacy }));
+    card.appendChild(el('p', { class: 'small', text: 'Terms ' + state.me.consent.versions.terms + ' · privacy ' + state.me.consent.versions.privacy }));
     var exportButton = el('button', { type: 'button', text: 'Export my data' });
     exportButton.addEventListener('click', async function () {
       var res = await call('/api/platform/account/export', { body: {} });

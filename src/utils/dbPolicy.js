@@ -1,9 +1,8 @@
 import { billingLimit } from '../services/billingLease.js';
 
 export const DEFAULT_HOURS = 48;
-export function retentionDays() {
+export function retentionDays(history = billingLimit('history_days', null)) {
   const days = Number(process.env.PRIVACY_RETENTION_DAYS);
-  const history = billingLimit('history_days', null);
   if (history) return Math.min(history, days > 0 ? Math.floor(days) : history);
   return Number.isFinite(days) && days > 0 ? Math.floor(days) : 0;
 }

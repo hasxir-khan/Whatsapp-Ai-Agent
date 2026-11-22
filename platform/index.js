@@ -21,6 +21,7 @@ import { attachUsageSink, detachUsageSink } from './usage.js';
 import { seedPlans, expireTrials } from './plans.js';
 import { PLATFORM_HEADERS } from './http.js';
 
+export { marketingRoute } from './legal/marketing.js';
 export { handlePlatformRoute } from './routes.js';
 
 /**
@@ -61,16 +62,14 @@ export function createPlatformServer() {
       return;
     }
     try {
+      if (await handlePlatformRoute(req, res, url)) return;
       if (url.pathname === '/health') {
         res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
         res.end(JSON.stringify({ ok: true, platform: platformEnabled() }));
         return;
       }
-      const handled = await handlePlatformRoute(req, res, url);
-      if (!handled) {
-        res.writeHead(404, { ...PLATFORM_HEADERS, 'Content-Type': 'text/plain; charset=utf-8' });
-        res.end('Not found');
-      }
+      res.writeHead(404, { ...PLATFORM_HEADERS, 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Not found');
     } catch (err) {
       if (!res.headersSent) {
         res.writeHead(500, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });

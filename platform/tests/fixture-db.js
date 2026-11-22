@@ -34,7 +34,7 @@ export function run(sql, params) {
   // migration with the separate DBA client, before the app client connects.
   if (sql === 'ALTER TABLE b_delivery DROP COLUMN attempts') {
     fixtureDdl(
-      'ALTER TABLE platform.b_delivery DROP COLUMN attempts; DELETE FROM platform.schema_migrations WHERE version=2',
+      'DROP TABLE platform.legal_acceptances,platform.legal_config,platform.legal_releases; ALTER TABLE platform.b_delivery DROP COLUMN attempts; DELETE FROM platform.schema_migrations WHERE version>=2',
     );
     previousVersion = true;
     return true;

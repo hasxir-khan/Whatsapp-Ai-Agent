@@ -13,6 +13,7 @@
 // One ask per completed job. Opt-outs and quiet hours apply like everywhere
 // else, because they live in growth.js and this file has no way around them.
 
+import { sendWithDisclosure } from './firstReplyDisclosure.js';
 import { config } from '../config/env.js';
 import { business, featureOn, reviewLink, referral as referralConfig } from './profile.js';
 import { sendProactively } from './growth.js';
@@ -301,7 +302,7 @@ export async function handleRating({ number, text = '', transport = null, now = 
 
 async function safeSend(transport, number, text) {
   try {
-    await transport.sendMessage(`${number}@s.whatsapp.net`, { text });
+    await sendWithDisclosure(transport, `${number}@s.whatsapp.net`, { text });
     return true;
   } catch (err) {
     logEvent('review_send_failed', number, err.message);

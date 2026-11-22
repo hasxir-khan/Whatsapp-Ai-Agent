@@ -45,6 +45,7 @@ CREATE TABLE IF NOT EXISTS contacts (
   tone              TEXT,                   -- formal | casual | neutral
   assigned_to       TEXT,                   -- team member handling this chat
   assigned_at       TEXT,
+  ai_notice_language TEXT,                  -- pending first customer-reply disclosure (no message content)
   notes             TEXT,
   first_seen        TEXT,
   last_seen         TEXT
@@ -854,6 +855,8 @@ function migrate() {
   add('contacts', 'tone', 'TEXT');
   add('contacts', 'assigned_to', 'TEXT');
   add('contacts', 'assigned_at', 'TEXT');
+  add('contacts', 'ai_notice_language', 'TEXT');
+  db.run('UPDATE admin_audit SET ip=NULL WHERE ip IS NOT NULL');
   add('calls', 'video', 'INTEGER DEFAULT 0');
   add('calls', 'outcome', 'TEXT');
   add('calls', 'ended_at', 'TEXT');
@@ -991,8 +994,8 @@ export function upsertContact(number, data = {}) {
   run(
     `INSERT INTO contacts
       (number, jid, name, push_name, category, language, locale, country, currency,
-       stage, voice_pref, message_count, spam_score, first_seen, last_seen)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       stage, voice_pref, message_count, spam_score, first_seen, last_seen, ai_notice_language)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       number,
       data.jid || null,
@@ -1009,6 +1012,7 @@ export function upsertContact(number, data = {}) {
       data.spam_score || 0,
       now,
       now,
+      data.firstNoticeLanguage || null,
     ]
   );
   return getContact(number);

@@ -150,7 +150,7 @@ export async function reportRoute(req, res, url, ctx) {
     }
     if (!pages.includes(name)) return sendJson(res, 404, { error: 'not_found' });
     const d = dashboard(slug, name, url.searchParams, { owner });
-    return html ? sendHtml(res, 200, reportPage(d, url.searchParams)) : sendJson(res, 200, d);
+    return html ? sendHtml(res, 200, reportPage(d, url.searchParams, ctx.staffNotice)) : sendJson(res, 200, d);
   } catch (e) {
     if (e instanceof RangeError) return sendJson(res, 400, { error: e.message });
     throw e;

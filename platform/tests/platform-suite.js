@@ -12,6 +12,8 @@ const nativeOnly = [
 const files = fs
   .readdirSync('test')
   .filter((s) => /^(62|70|72|73|74|75|76|77|80|81|82|83|84|86)-.*\.test\.js$/.test(s));
+files.push('legal.test.js');
+const testPath = file => file==='legal.test.js'?'platform/tests/'+file:'test/'+file;
 // No database values, assertion diffs, env dumps or driver messages in reports.
 export function runChild(args, env) {
   const r = spawnSync(process.execPath, args, {
@@ -43,7 +45,7 @@ if (!process.env.PLATFORM_TEST_ADMIN_URL) {
       delete env.PLATFORM_TEST_ADMIN_URL;
       if (!/^(75|76|83)-/.test(file)) delete env.PLATFORM_MIGRATION_URL;
       if (/^(72|73|74|76|86)-/.test(file)) env.PLATFORM_TEST_LOGICAL_IMAGE = '1';
-      const body = fs.readFileSync('test/' + file, 'utf8');
+      const body = fs.readFileSync(testPath(file), 'utf8');
       for (const n of nativeOnly.filter((n) => body.includes(n)))
         console.log('SQLite-specific case (native PG counterparts in platform/tests):', n);
       console.log('PostgreSQL:', file);
@@ -56,7 +58,7 @@ if (!process.env.PLATFORM_TEST_ADMIN_URL) {
             '--test',
             '--test-reporter=tap',
             '--test-skip-pattern=' + pattern,
-            'test/' + file,
+            testPath(file),
           ],
           env,
         )

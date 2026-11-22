@@ -6,6 +6,8 @@
 // The app itself (dashboard, wizard, settings) is one page plus /platform/app.js
 // and /platform/app.css, both served from this origin.
 
+import { titles, urlFor } from './legal/templates.js';
+
 export function esc(value) {
   return String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
@@ -32,6 +34,8 @@ label { display:block; font-size:14px; color:var(--muted); margin:12px 0 5px; }
 input, select, textarea, button { font:inherit; }
 input, select, textarea { width:100%; padding:11px 12px; border-radius:10px; border:1px solid var(--line);
   background:var(--bg); color:var(--ink); }
+input[type=checkbox] { width:auto; }
+pre { white-space:pre-wrap; overflow-wrap:anywhere; }
 textarea { min-height:88px; resize:vertical; }
 button { padding:11px 16px; border-radius:10px; border:1px solid var(--line); background:var(--panel);
   color:var(--ink); cursor:pointer; }
@@ -48,9 +52,15 @@ code, .mono { font-family:ui-monospace, SFMono-Regular, Menlo, monospace; }
 .hr { height:1px; background:var(--line); margin:18px 0; }
 `;
 
-export function page({ title, body, style = '', head = '', script = '' }) {
+export function legalFooter(origin = '', settings = false) {
+  const links = Object.entries(titles).map(([id,label]) => `<a href="${esc(origin)}/platform/legal/${id}">${esc(label)}</a>`);
+  if (settings) links.push('<a href="#cookie-panel" id="cookie-settings">Cookie settings</a>');
+  return `<footer class="wrap"><nav aria-label="Legal documents">${links.join(' · ')}</nav></footer>`;
+}
+
+export function page({ title, body, style = '', head = '', script = '', footer = true, lang = 'en' }) {
   return `<!doctype html>
-<html lang="en">
+<html lang="${esc(lang)}"${lang==='ur'?' dir="rtl"':''}>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -61,6 +71,7 @@ ${head}
 </head>
 <body>
 ${body}
+${footer ? legalFooter() : ''}
 ${script}
 </body>
 </html>`;
@@ -103,7 +114,7 @@ export function loginPage() {
   });
 }
 
-export function signupPage() {
+export function signupPage(versions = {}) {
   return authShell({
     title: 'Create an account',
     lede: 'We email a six-digit code. That is how we know the address is yours.',
@@ -111,10 +122,10 @@ export function signupPage() {
   <label for="email">Email</label>
   <input id="email" name="email" type="email" autocomplete="email" required>
   <label class="row" style="margin-top:14px;color:var(--ink);font-size:14px">
-    <input type="checkbox" id="terms" style="width:auto"> <span>I accept the terms.</span>
+    <input type="checkbox" id="terms" required data-version="${esc(versions.terms)}" style="width:auto"> <span>I accept the <a href="${urlFor('terms', versions.terms)}">Terms of Service</a> (${esc(versions.terms)}).</span>
   </label>
   <label class="row" style="color:var(--ink);font-size:14px">
-    <input type="checkbox" id="privacy" style="width:auto"> <span>I have read the privacy notice.</span>
+    <input type="checkbox" id="privacy" required data-version="${esc(versions.privacy)}" style="width:auto"> <span>I accept the <a href="${urlFor('privacy', versions.privacy)}">Privacy Policy</a> (${esc(versions.privacy)}).</span>
   </label>
   <div class="row" style="margin-top:16px"><button class="primary" type="submit">Send my code</button></div>
 </form>`,
@@ -163,7 +174,7 @@ export function resetPage() {
   });
 }
 
-export function appPage() {
+export function appPage(staffNotice = false) {
   return page({
     title: 'Your assistants',
     body: `<header class="top">
@@ -172,6 +183,7 @@ export function appPage() {
   <span style="flex:1"></span>
   <button class="ghost" id="logout" type="button">Sign out</button>
 </header>
+${staffNotice?'<aside role="status" class="wrap">Legal documents changed. Please read the <a href="/platform/legal">current versions</a>. Your owner accepts on behalf of the business.</aside>':''}
 <main class="wrap" id="app">
   <p class="muted">Loading…</p>
   <noscript><p class="error">This page needs JavaScript. The API is JSON, so a script can do everything the page does.</p></noscript>

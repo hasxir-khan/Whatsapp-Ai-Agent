@@ -76,7 +76,7 @@ export function recordAudit({ action, accountId = null, tenant = null, detail = 
       tenant || null,
       String(action || 'unknown').slice(0, 60),
       sanitiseDetail(detail),
-      ip ? String(ip).slice(0, 60) : null,
+      null, // Raw client IPs are transient rate-limit inputs, not audit data.
       ok ? 1 : 0,
     ]);
     return { ok: true, id: lastId() };

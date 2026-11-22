@@ -1,6 +1,7 @@
 // One read-only check shared by doctor and readiness. No provider traffic and no
 // key values, fingerprints, account IDs or tenant slugs in the result.
 import fs from 'node:fs';
+import { legalDoctor } from './legal/store.js';
 import { STALE_MINUTES, staleBefore } from './reportFreshness.js';
 import { backend } from './storage/config.js';
 import { verifySecurity } from './storage/security.js';
@@ -98,6 +99,17 @@ export function diagnostics(rows, { checkMounts = false } = {}) {
   return { ok: !errors.length, enabled: true, errors, warnings };
 }
 
+// Legal readiness is operator information, not a public health-check failure.
+// The public endpoint does not expose draft facts, names, or version history.
+function privateDiagnostics(rows) {
+  const result = diagnostics(rows, { checkMounts: !!rows });
+  if (!result.enabled) return result;
+  try {
+    return { ...result, legal: legalDoctor(rows || (() => [])) };
+  } catch {
+    return { ...result, legal: { warnings: ['legal_schema_or_settings_unavailable'] } };
+  }
+}
 /** A CLI must never open a *second writable instance* of a live sql.js DB. */
 export async function doctorDiagnostics() {
   if (platformEnabled() && backend() === 'postgres') {
@@ -106,14 +118,14 @@ export async function doctorDiagnostics() {
     const db = createPostgres();
     try {
       const database = await db.health();
-      return { ...(await readSnapshot((rows) => diagnostics(rows, { checkMounts: true }))), database };
+      return { ...(await readSnapshot(privateDiagnostics)), database };
     } finally {
       await db.close();
     }
   }
   const file = platformDbFile();
-  if (!platformEnabled() || !fs.existsSync(file)) return diagnostics();
-  return readSnapshot((rows) => diagnostics(rows, { checkMounts: true }), file);
+  if (!platformEnabled() || !fs.existsSync(file)) return privateDiagnostics();
+  return readSnapshot(privateDiagnostics, file);
 }
 
 export const remedy = {

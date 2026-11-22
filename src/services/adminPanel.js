@@ -247,7 +247,7 @@ export function audit(action, { slug = null, detail = null, ip = null, ok = true
       String(action).slice(0, 60),
       slug ? String(slug).slice(0, 60) : null,
       detail ? String(typeof detail === 'string' ? detail : JSON.stringify(detail)).slice(0, 500) : null,
-      ip ? String(ip).slice(0, 60) : null,
+      null, // IPs are rate-limit inputs, not durable audit fields.
       ok ? 1 : 0,
     ]);
   } catch {

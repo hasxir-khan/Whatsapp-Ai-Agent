@@ -4,16 +4,15 @@ import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { safeEqual, rateLimit } from '../src/services/adminPanel.js';
 import { keySecretProblem } from './crypto.js';
 import { cookies } from './session.js';
-import { secureOrigin } from './env.js';
+import { cookieName, cookieLine, cookieHeaders, OP_SECONDS } from './legal/cookies.js';
 import { dialect, get, run, billingTransaction as durable } from './db.js';
 import { clientIp, readJsonBody, sendJson, sendHtml } from './http.js';
 import { page } from './views.js';
 import { recordAudit } from './audit.js';
 import { activeMailer, sendMail } from './mailer.js';
 
-const WINDOW = 15 * 60000,
+const WINDOW = OP_SECONDS * 1000,
   sessions = new Map();
-const cookieName = () => (secureOrigin() ? '__Host-' : '') + 'wa_operator';
 const totpKey = () => (process.env.PLATFORM_OPERATOR_TOTP_SECRET || '').trim().toUpperCase();
 const recipient = () => process.env.PLATFORM_OPERATOR_EMAIL || process.env.PLATFORM_BILLING_OPERATOR_EMAIL;
 export function operatorConfigured() {
@@ -79,7 +78,7 @@ const sessionKey = (raw) =>
     .update(totpKey() + '\0' + raw)
     .digest('hex');
 export function operatorSession(req, now = Date.now()) {
-  const raw = cookies(req)[cookieName()];
+  const raw = cookies(req)[cookieName('operator')];
   if (!operatorConfigured() || !raw || !/^[\w-]{43}$/.test(raw)) return null;
   const id = sessionKey(raw),
     s = sessions.get(id);
@@ -213,14 +212,12 @@ export async function operatorLogin(req, res, { clock = Date.now, send = sendMai
     if (!recordAudit({ action: 'operator_login', ip, now }).ok) throw Error('operator_audit_unavailable');
   });
   for (const [k, s] of sessions) if (s.expires <= now) sessions.delete(k);
-  const s = { expires: now + WINDOW, csrf: randomBytes(24).toString('base64url') };
+  const s = { mfa: !!totpKey(), expires: now + WINDOW, csrf: randomBytes(24).toString('base64url') };
   sessions.set(id, s);
   return sendJson(
     res,
     200,
     { expires: s.expires },
-    {
-      'Set-Cookie': `${cookieName()}=${raw}; HttpOnly; SameSite=Strict; Path=/; Max-Age=900${secureOrigin() ? '; Secure' : ''}`,
-    }
+    cookieHeaders(cookieLine('operator', raw))
   );
 }

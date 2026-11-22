@@ -78,7 +78,12 @@ export function setPath(object, dotted, value) {
  * limit) that must be present before the setting can be changed.
  */
 export const SETTINGS = [
+  { id: 'bot.firstReplyDisclosure', path: 'bot.firstReplyDisclosure', group: 'conversation', label: 'Introduce the AI assistant in the first reply to a new contact (matched language)', type: 'bool' },
   // ── conversation control ──────────────────────────────────
+  ...[['en','English'],['ur','Urdu'],['roman-ur','Roman Urdu'],['ar','Arabic']].map(([code,language]) => ({
+    id: 'bot.firstReplyNote.' + code, path: 'bot.firstReplyNote.' + code, group: 'conversation',
+    label: 'Optional human-contact line after AI disclosure (' + language + ')', type: 'string', maxLength: 120,
+  })),
   { id: 'conversation.scope', path: 'business.conversation.scope', group: 'conversation', label: 'What it talks about', type: 'enum', options: SCOPES, requires: 'conversationControl' },
   { id: 'conversation.offTopic', path: 'business.conversation.offTopic', group: 'conversation', label: 'Off-topic messages', type: 'enum', options: OFF_TOPIC_MODES, requires: 'conversationControl' },
   { id: 'conversation.warningsBeforeStop', path: 'business.conversation.warningsBeforeStop', group: 'conversation', label: 'Warnings before it stops', type: 'int', min: 0, max: 5, requires: 'conversationControl' },

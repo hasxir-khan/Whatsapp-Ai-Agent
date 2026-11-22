@@ -43,6 +43,8 @@ export function lint(sql) {
       )
     )
       throw Error('unsafe_alter_table');
+    // Exact, one-way legacy privacy cleanup; no general DML escape in the DDL lint.
+    if (/^update platform\.(consents|sessions|platform_audit) set ip=null where ip is not null$/.test(s)) continue;
     if (/^grant /.test(s)) {
       if (
         !/^grant (?:(?:select|insert|update|delete)(?:, (?:select|insert|update|delete))* on table platform\.\w+|usage on (?:schema platform|all sequences in schema platform)) to platform_app$/.test(

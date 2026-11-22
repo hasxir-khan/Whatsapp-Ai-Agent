@@ -1,3 +1,4 @@
+import { sendWithDisclosure } from '../services/firstReplyDisclosure.js';
 // Turn-level policy only. Keep private observations out of the ordinary
 // memory/intake/tool pipelines: an unconfirmed video must never become a
 // price, proof of payment, identity, or a long-lived chat fact.
@@ -36,7 +37,7 @@ const tell = async (sock, to, payload, noteSent) => {
   // let the outer batch logger persist that error.
   let sent;
   try {
-    sent = await sock.sendMessage(to, payload);
+    sent = await sendWithDisclosure(sock, to, payload);
   } catch {
     throw Error('private_media_send_failed');
   }

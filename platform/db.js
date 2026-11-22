@@ -6,6 +6,7 @@ import { backend } from './storage/config.js';
 import { placeholders } from './storage/sql.js';
 import { legacyConnection } from './storage/legacy.js';
 let pg = null;
+import { legalSchema } from './legal/schema.js';
 import { billingSchema } from './billing/schema.js';
 import { draftMetadata } from './draftMetadata.js';
 import { writeTenantUndo } from '../src/services/adminPanel.js';
@@ -130,6 +131,13 @@ export async function initPlatformDb({ file: target = platformDbFile() } = {}) {
     if (!all('PRAGMA table_info(b_delivery)').some((c) => c.name === 'attempts'))
       db.run('ALTER TABLE b_delivery ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0');
     compact = migrateReports(db);
+    for (const statement of legalSchema) db.run(statement);
+    for (const table of ['consents', 'sessions', 'platform_audit']) {
+      if (get(`SELECT 1 FROM ${table} WHERE ip IS NOT NULL LIMIT 1`)) {
+        db.run(`UPDATE ${table} SET ip=NULL WHERE ip IS NOT NULL`);
+        compact = true;
+      }
+    }
     const installSalt = migrateNumbers(db);
     compact = migrateMeterIdentities(db, installSalt) || compact;
     for (const r of all(
@@ -284,11 +292,25 @@ export function lastId() {
  * One transaction helper. sql.js is synchronous, so a thrown error rolls the
  * whole unit back and the caller decides what to tell the user.
  */
+let insideDomainWrite = false;
+function writeCallback(fn) {
+  insideDomainWrite = true;
+  try {
+    return fn();
+  } finally {
+    insideDomainWrite = false;
+  }
+}
+// Receipt writes may also be part of a broader account-creation transaction.
+// In that case the outer command owns rollback, commit and durability.
+export function joinWriteOrDurable(fn) {
+  return insideDomainWrite ? fn() : transaction(fn, { durable: true });
+}
 export function transaction(fn, { durable = false } = {}) {
   if (pg) {
     pg.invoke('begin');
     try {
-      const v = fn();
+      const v = writeCallback(fn);
       if (v?.then) throw Error('async_callback_requires_async_adapter');
       pg.invoke('commit');
       return v;
@@ -302,7 +324,7 @@ export function transaction(fn, { durable = false } = {}) {
   const database = ensure();
   database.run('BEGIN');
   try {
-    const result = fn();
+    const result = writeCallback(fn);
     database.run('COMMIT');
     const saved = save(false, durable);
     if (durable && !saved) throw new Error('billing_storage_unavailable');

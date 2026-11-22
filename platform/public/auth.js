@@ -89,6 +89,10 @@
         email: email,
         terms: document.getElementById('terms').checked,
         privacy: document.getElementById('privacy').checked,
+        versions: {
+          terms: document.getElementById('terms').dataset.version,
+          privacy: document.getElementById('privacy').dataset.version,
+        },
       });
       busy(signup, false);
       if (res.status === 200) {

@@ -15,10 +15,11 @@
 import { hmacWith, safeEqual, csrfOk as adminCsrfOk } from '../src/services/adminPanel.js';
 import { randomId } from './crypto.js';
 import { get, run } from './db.js';
-import { platformSecret, sessionMinutes, secureOrigin } from './env.js';
+import { platformSecret, sessionMinutes } from './env.js';
 
-export const COOKIE = 'wa_platform';
-export const CSRF_COOKIE = 'wa_platform_csrf';
+import { jar, cookieName, cookieLine } from './legal/cookies.js';
+export const COOKIE = jar.session.base;
+export const CSRF_COOKIE = jar.csrf.base;
 export const LABEL = 'platform';
 
 export function issueCookieValue(sessionId, expiresAt) {
@@ -41,32 +42,33 @@ export function signatureValid(parsed) {
   return safeEqual(expected, parsed.signature);
 }
 
-function cookieName(base) { return secureOrigin() ? `__Host-${base}` : base; }
-function cookieLine(base, value, age) {
-  return `${cookieName(base)}=${encodeURIComponent(value)}; Path=/; SameSite=Strict; Max-Age=${age}` +
-    (base === COOKIE ? '; HttpOnly' : '') + (secureOrigin() ? '; Secure' : '');
-}
-
 /** Issue a session for an account: database row + cookies, nothing in a JWT. */
-export function issueSession(accountId, { ip = null, userAgent = null, now = Date.now() } = {}) {
+export function issueSession(accountId, { now = Date.now() } = {}) {
   const minutes = sessionMinutes();
   const expiresAt = Number(now) + minutes * 60000;
   const sessionId = randomId(18);
   const csrf = randomId(18);
-  run('INSERT INTO sessions (id, account_id, created_at, expires_at, ip, user_agent) VALUES (?, ?, ?, ?, ?, ?)', [
+  run(
+    'INSERT INTO sessions (id, account_id, created_at, expires_at, ip, user_agent) VALUES (?, ?, ?, ?, ?, ?)',
+    [
+      sessionId,
+      accountId,
+      new Date(Number(now)).toISOString(),
+      new Date(expiresAt).toISOString(),
+      null,
+      null,
+    ],
+  );
+  return {
     sessionId,
-    accountId,
-    new Date(Number(now)).toISOString(),
-    new Date(expiresAt).toISOString(),
-    ip ? String(ip).slice(0, 60) : null,
-    userAgent ? String(userAgent).slice(0, 200) : null,
-  ]);
-  return { sessionId, csrf, expiresAt, cookies: [cookieLine(COOKIE, issueCookieValue(sessionId, expiresAt), minutes * 60),
-    cookieLine(CSRF_COOKIE, csrf, minutes * 60)] };
+    csrf,
+    expiresAt,
+    cookies: [cookieLine('session', issueCookieValue(sessionId, expiresAt)), cookieLine('csrf', csrf)],
+  };
 }
 
 export function clearCookies() {
-  return [cookieLine(COOKIE, '', 0), cookieLine(CSRF_COOKIE, '', 0)];
+  return [cookieLine('session', '', { clear: true }), cookieLine('csrf', '', { clear: true })];
 }
 
 /** Cookie parsing lives in adminPanel; this only adds the platform's names. */
@@ -86,7 +88,7 @@ export function cookies(req) {
  */
 export function readSession(req, { now = Date.now() } = {}) {
   const jar = cookies(req);
-  const raw = jar[cookieName(COOKIE)];
+  const raw = jar[cookieName('session')];
   if (!raw) return { ok: false, reason: 'no_cookie' };
   const parsed = parseCookieValue(raw);
   if (!parsed || !signatureValid(parsed)) return { ok: false, reason: 'bad_signature' };
@@ -96,7 +98,7 @@ export function readSession(req, { now = Date.now() } = {}) {
   if (!row || row.revoked_at) return { ok: false, reason: 'revoked' };
   if (Date.parse(row.expires_at) <= Number(now)) return { ok: false, reason: 'expired' };
 
-  return { ok: true, accountId: row.account_id, sessionId: row.id, csrf: jar[cookieName(CSRF_COOKIE)] || '' };
+  return { ok: true, accountId: row.account_id, sessionId: row.id, csrf: jar[cookieName('csrf')] || '' };
 }
 
 /** Mutations: header must match the CSRF cookie, or the request must be same-origin. */

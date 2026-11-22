@@ -1,3 +1,4 @@
+import { releaseStatus, saveReceipt } from './legal/store.js';
 import {billingExport} from './billing/privacy.js';
 import {numberId} from './numberIdentity.js';
 // platform/accounts.js
@@ -20,7 +21,7 @@ import {numberId} from './numberIdentity.js';
 import {
   hashPassword, verifyPassword, passwordProblem, randomId, sixDigitCode, hashOtp, otpMatches,
 } from './crypto.js';
-import { ensureOpen, get, all, run, transaction } from './db.js';
+import { ensureOpen, get, all, run, transaction, joinWriteOrDurable } from './db.js';
 import { OTP, CONSENT, platformSecret, trialDays, dashboardEnabled } from './env.js';
 import { recordAudit } from './audit.js';
 import { rateLimit } from '../src/services/adminPanel.js';
@@ -66,27 +67,77 @@ export function getAccount(id) {
 }
 
 /** Terms and privacy accepted at signup, with the versions that applied. */
-export function recordConsent(accountId, { ip = null, now = new Date() } = {}) {
-  const at = new Date(now).toISOString();
-  for (const [kind, version] of [['terms', CONSENT.terms], ['privacy', CONSENT.privacy]]) {
-    run('INSERT INTO consents (id, account_id, kind, version, accepted_at, ip) VALUES (?, ?, ?, ?, ?, ?)', [
-      randomId(12), accountId, kind, version, at, ip,
-    ]);
-  }
-  return { terms: CONSENT.terms, privacy: CONSENT.privacy, at };
+export function recordConsent(accountId, { ip = null, userAgent = '', now = Date.now(), displayed } = {}) {
+  return joinWriteOrDurable(() => {
+    const status = releaseStatus(now),
+      at = new Date(now).toISOString();
+    if (!status.available) return { ok: false, error: 'legal_unavailable', status: 503 };
+    if (
+      (status.published || displayed) &&
+      !['terms', 'privacy'].every((k) => displayed?.[k] === status.versions[k])
+    )
+      return { ok: false, error: 'review_current_versions', status: 409 };
+    for (const kind of ['terms', 'privacy']) {
+      saveReceipt({ accountId, kind, status, ip, userAgent, now, displayed: !!displayed });
+      // Preserve the original v2 export/compatibility ledger, without a raw IP.
+      const compatVersion = status.published ? status.versions[kind] : CONSENT[kind];
+      if (
+        !get('SELECT 1 FROM consents WHERE account_id=? AND kind=? AND version=?', [
+          accountId,
+          kind,
+          compatVersion,
+        ])
+      )
+        run('INSERT INTO consents(id,account_id,kind,version,accepted_at) VALUES(?,?,?,?,?)', [
+          randomId(12),
+          accountId,
+          kind,
+          compatVersion,
+          at,
+        ]);
+    }
+    recordAudit({ action: 'legal_accepted', accountId, detail: { version: status.versions.terms } });
+    return { ok: true, ...status.versions, at };
+  });
 }
-
 export function consentStatus(account) {
-  if (!account) return { ok: false, missing: ['terms', 'privacy'] };
-  const latest = all(
-    "SELECT kind, version FROM consents WHERE account_id = ? AND kind IN ('terms','privacy') ORDER BY accepted_at DESC",
-    [account.id],
-  );
-  const seen = Object.fromEntries(latest.map((row) => [row.kind, row.version]));
-  const missing = [];
-  if (seen.terms !== CONSENT.terms) missing.push('terms');
-  if (seen.privacy !== CONSENT.privacy) missing.push('privacy');
-  return { ok: missing.length === 0, missing, versions: seen };
+  const status = releaseStatus(),
+    { versions } = status;
+  if (!account) return { ok: false, missing: ['terms', 'privacy'], versions };
+  const seen = status.published
+    ? all("SELECT kind FROM legal_acceptances WHERE account_id=? AND slug='' AND material_version=?", [
+        account.id,
+        status.material,
+      ])
+    : all('SELECT kind,version FROM consents WHERE account_id=?', [account.id]).filter(
+        (r) => r.version === CONSENT[r.kind],
+      );
+  const missing = ['terms', 'privacy'].filter((kind) => !seen.some((r) => r.kind === kind));
+  const memberships =
+    status.published || missing.length
+      ? all('SELECT slug,role FROM memberships WHERE account_id=?', [account.id])
+      : [];
+  const accepted = status.published
+    ? all("SELECT slug FROM legal_acceptances WHERE account_id=? AND kind='dpa' AND material_version=?", [
+        account.id,
+        status.material,
+      ])
+    : [];
+  const dpaMissing = status.published
+    ? memberships
+        .filter((m) => m.role === 'owner' && !accepted.some((r) => r.slug === m.slug))
+        .map((m) => m.slug)
+    : [];
+  const staffNotice =
+    missing.length > 0 && memberships.length > 0 && memberships.every((m) => m.role === 'staff');
+  return {
+    ok: status.available && !dpaMissing.length && (!missing.length || staffNotice),
+    missing,
+    dpaMissing,
+    versions,
+    staffNotice,
+    available: status.available,
+  };
 }
 
 // ── one-time codes ───────────────────────────────────────────
@@ -218,17 +269,31 @@ function codeEnvelope(result) {
  * one) and sends the code. Consent is required *before* the code is issued,
  * because "we emailed you" is already processing personal data.
  */
-export async function signupStart({ email, terms = false, privacy = false, ip = null, now = Date.now() }) {
+export async function signupStart({
+  email,
+  terms = false,
+  privacy = false,
+  displayed,
+  ip = null,
+  userAgent = '',
+  now = Date.now(),
+}) {
   ensureOpen();
   const problem = emailProblem(email);
   if (problem) return { ok: false, status: 400, error: 'bad_email', message: problem };
-  if (!terms || !privacy) {
+  const status = releaseStatus(now);
+  if (!status.available) return { ok: false, status: 503, error: 'legal_unavailable' };
+  if (
+    terms !== true ||
+    privacy !== true ||
+    ((status.published || displayed) && !['terms', 'privacy'].every((k) => displayed?.[k] === status.versions[k]))
+  ) {
     return {
       ok: false,
       status: 400,
       error: 'consent_required',
       message: 'Please accept the terms and the privacy notice to continue.',
-      versions: CONSENT,
+      versions: status.versions,
     };
   }
   const blocked = rateLimit(`signup:${normalizeEmail(email)}`, { max: 5, windowMs: 60 * 60000, now: Number(now) });
@@ -269,13 +334,20 @@ export async function signupStart({ email, terms = false, privacy = false, ip = 
 
   const otp = createOtp({ email: address, purpose: 'signup', accountId: account.id, now, ip });
   if (!otp.ok) return { ok: false, status: 429, error: otp.reason, retryAfter: otp.retryAfter };
-  const delivery = await deliverCode({ email: address, purpose: 'signup', code: otp.code, expiresAt: otp.expiresAt });
+  const consent = recordConsent(account.id, { ip, userAgent, now, displayed });
+  if (!consent.ok) return consent;
+  const delivery = await deliverCode({
+    email: address,
+    purpose: 'signup',
+    code: otp.code,
+    expiresAt: otp.expiresAt,
+  });
   if (!delivery.ok) return { ok: false, status: 503, error: 'email_delivery_unavailable' };
   return {
     ok: true,
     email: address,
     delivery: delivery.mode,
-    consent: recordConsent(account.id, { ip, now }),
+    consent,
     ...codeEnvelope(otp),
   };
 }
@@ -437,6 +509,10 @@ export function exportAccount(accountId, { now = Date.now() } = {}) {
       email_verified: !!account.email_verified,
     },
     consents: all('SELECT kind, version, accepted_at FROM consents WHERE account_id = ?', [accountId]),
+    legal_acceptances: all(
+      'SELECT kind,slug,version,material_version,accepted_at,fingerprint FROM legal_acceptances WHERE account_id=? ORDER BY accepted_at,id',
+      [accountId],
+    ),
     tenants: tenants.map((t) => ({
       slug: t.slug,
       name: t.name,
@@ -470,7 +546,9 @@ export function exportTokenValid(account, { now = Date.now(), withinMinutes = 60
  * recent, tenants are stopped, their folders removed by the caller, and the
  * account row is scrubbed rather than kept "for records".
  */
-export function scrubAccount(accountId, { now = Date.now() } = {}) {
+export const scrubAccount = (accountId, options) =>
+  transaction(() => scrubLocked(accountId, options), { durable: true });
+function scrubLocked(accountId, { now = Date.now() } = {}) {
   ensureOpen();
   const account = getAccount(accountId);
   if (!account) return { ok: false, error: 'no_account' };
@@ -482,6 +560,11 @@ export function scrubAccount(accountId, { now = Date.now() } = {}) {
     [anonymised, anonymised, stamp, accountId],
   );
   run('UPDATE sessions SET revoked_at = ? WHERE account_id = ? AND revoked_at IS NULL', [stamp, accountId]);
+  run('DELETE FROM legal_acceptances WHERE account_id=?', [accountId]);
+  run('DELETE FROM consents WHERE account_id=?', [accountId]);
+  run('UPDATE platform_audit SET account_id=NULL,tenant=NULL,detail=NULL,ip=NULL WHERE account_id=?', [
+    accountId,
+  ]);
   run('DELETE FROM memberships WHERE account_id = ?', [accountId]);
   run('DELETE FROM otp_codes WHERE account_id = ? OR email = ?', [accountId, account.email_norm]);
   run('DELETE FROM wizard_drafts WHERE slug IN (SELECT slug FROM tenants WHERE account_id = ?)', [accountId]);

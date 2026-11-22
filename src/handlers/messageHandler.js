@@ -47,6 +47,7 @@ import {
 } from '../core/tools.js';
 import { ingest, markAsked, markQuoted, getState, mergeExternalFields } from '../core/projectIntake.js';
 import { buildQuote, formatQuote } from '../core/pricing.js';
+import { firstNoticeLanguage } from '../services/firstReplyDisclosure.js';
 import { createReplyChannel, beginBatch, batchIdOf } from '../core/replyChannel.js';
 import { guardReply, safeLine, rememberClaims, voiceOf } from '../core/replyGuard.js';
 import { scopeGuard } from '../core/scope.js';
@@ -207,6 +208,7 @@ export async function handleIncoming(transport, rawIncoming, { now = null } = {}
     const existing = db.getContact(number);
     const friend = isFriend(number);
     const contact = db.upsertContact(number, {
+      firstNoticeLanguage: !existing ? firstNoticeLanguage(info.text || info.caption) : null,
       jid,
       push_name: incoming.pushName || existing?.push_name || null,
       name: existing?.name || friendName(number) || incoming.pushName || null,

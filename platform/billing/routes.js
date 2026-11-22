@@ -18,14 +18,14 @@ import { bootstrapBilling, syncWorker } from './jobs.js';
 import { operations, customerView } from './overview.js';
 import { BillingError, need } from './rules.js';
 const manual = new ManualProvider();
-function shell(res, op, slug = '') {
+function shell(res, op, slug = '', staffNotice=false) {
   return sendHtml(
     res,
     200,
     page({
       title: op ? 'Billing operations' : 'Plans and billing',
       head: '<link rel="stylesheet" href="/platform/billing.css">',
-      body: `<main id="billing" data-slug="${slug}" data-operator="${op ? 1 : 0}"><header><a href="${op ? '/platform/operator' : '/platform/app'}">← ${op ? 'Operations' : 'My assistants'}</a></header><h1>${op ? 'Billing operations' : 'Plans and billing'}</h1><p id="notice" role="status" aria-live="polite"></p><div id="content">Loading…</div></main>`,
+      body: `<main id="billing" data-slug="${slug}" data-operator="${op ? 1 : 0}"><header><a href="${op ? '/platform/operator' : '/platform/app'}">← ${op ? 'Operations' : 'My assistants'}</a> · <a href="/platform/legal/refunds">Refunds and cancellation</a>${op?' · <a href="/platform/operator/legal">Legal publications</a>':''}</header>${staffNotice?'<p role="status">Updated <a href="/platform/legal">legal documents</a> are available for review.</p>':''}<h1>${op ? 'Billing operations' : 'Plans and billing'}</h1><p id="notice" role="status" aria-live="polite"></p><div id="content">Loading…</div></main>`,
       script: '<script type="module" src="/platform/billing.js"></script>',
     })
   );
@@ -67,7 +67,7 @@ async function pdf(res, slug, kind, id, guard) {
   });
   res.end(file.data);
 }
-export async function customerRoute(req, res, { slug, rest, html }) {
+export async function customerRoute(req, res, { slug, rest, html, staffNotice }) {
   try {
     need(billingEnabled(), 'not_found', 404);
     const write = req.method === 'POST',
@@ -80,7 +80,7 @@ export async function customerRoute(req, res, { slug, rest, html }) {
     const sameTerm = () => need(subscription(slug)?.sid === sid, 'not_found', 404);
     if (!write) {
       need(req.method === 'GET', 'method_not_allowed', 405);
-      if (html) return shell(res, false, slug);
+      if (html) return shell(res, false, slug, staffNotice);
       if (rest === '/billing') return sendJson(res, 200, customerView(slug, owner));
       const [, kind, id] = rest.split('/').slice(1);
       need(uuid(id) && rest === `/billing/${kind}/${id}`, 'not_found', 404);

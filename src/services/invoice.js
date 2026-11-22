@@ -14,6 +14,7 @@
 //   • a PDF failure is never allowed to cost the customer a reply. The caller
 //     always has the text quote to fall back on.
 
+import { sendWithDisclosure } from './firstReplyDisclosure.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import PDFDocument from 'pdfkit';
@@ -542,7 +543,7 @@ export async function sendInvoice({ transport = null, jid = null, order = null, 
   if (!transport || !jid) return { ok: true, model, buffer, file, sent: false };
 
   try {
-    await transport.sendMessage(jid, {
+    await sendWithDisclosure(transport, jid, {
       document: buffer,
       mimetype: 'application/pdf',
       fileName: `${model.invoiceNo}.pdf`,

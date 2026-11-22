@@ -1,3 +1,9 @@
+import { cookieHeaders } from './legal/cookies.js';
+import { marketingRoute } from './legal/marketing.js';
+import { legalPublic, reviewPage } from './legal/pages.js';
+import { legalOperator } from './legal/operator.js';
+import { acceptLegal, hasReceiptCsrf, sameActiveSubject } from './legal/accept.js';
+import { releaseStatus } from './legal/store.js';
 // platform/routes.js
 // The control plane's HTTP surface. One function, one router, no framework.
 //
@@ -23,7 +29,7 @@ import { billingEnabled, dashboardEnabled } from './env.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { platformEnabled, platformMisconfigured, platformPublicUrl, CONSENT } from './env.js';
+import { platformEnabled, platformMisconfigured, platformPublicUrl } from './env.js';
 import { ensurePlatformDb, get, all, run, dbHealth, dialect } from './db.js';
 import { rateLimit, safeEqual } from '../src/services/adminPanel.js';
 import {
@@ -127,8 +133,9 @@ function unauthenticated(res, wantsJson) {
  * @returns {Promise<boolean>} true when this request belonged to the platform
  */
 export async function handlePlatformRoute(req, res, url) {
-  if (!isPlatformPath(url?.pathname)) return false;
-  if (!platformEnabled()) return false; // not ours: the server answers 404
+  if (!platformEnabled()) return false;
+  if (await marketingRoute(req, res, url)) return true;
+  if (!isPlatformPath(url?.pathname)) return false; // not ours: the server answers 404
 
   const billingPage = /^\/platform\/billing\/([a-z0-9-]{2,40})$/.exec(url.pathname);
   const opsBilling = /^\/(?:api\/)?platform\/operator\/billing(?:\/|$)/.test(url.pathname);
@@ -167,6 +174,14 @@ export async function handlePlatformRoute(req, res, url) {
   }
 
   await ensurePlatformDb();
+  if (pathname === '/platform/legal' || pathname.startsWith('/platform/legal/')) {
+    legalPublic(req, res, pathname);
+    return true;
+  }
+  if (pathname === '/platform/operator/legal' || /^\/api\/platform\/operator\/legal(?:\/|$)/.test(pathname)) {
+    await legalOperator(req, res, pathname);
+    return true;
+  }
   seedPlans();
 
   if (billingEnabled()) {
@@ -174,7 +189,8 @@ export async function handlePlatformRoute(req, res, url) {
     startBilling();
   }
   if (url.pathname === '/api/platform/operator/login') {
-    if (dashboardEnabled() || billingEnabled()) await operatorLogin(req, res);
+    if (dashboardEnabled() || billingEnabled() || process.env.PLATFORM_OPERATOR_TOTP_SECRET)
+      await operatorLogin(req, res);
     else sendJson(res, 404, { error: 'not_found' });
     return true;
   }
@@ -195,22 +211,43 @@ export async function handlePlatformRoute(req, res, url) {
     }
     if (AUTH_PAGES.has(pathname)) {
       const who = session.readSession(req);
-      if (who.ok) return redirect(res, '/platform/app'), true;
-      if (pathname === '/platform/login') return sendHtml(res, 200, views.loginPage()), true;
-      if (pathname === '/platform/signup') return sendHtml(res, 200, views.signupPage()), true;
+      if (who.ok) return (redirect(res, '/platform/app'), true);
+      if (pathname === '/platform/login') return (sendHtml(res, 200, views.loginPage()), true);
+      if (pathname === '/platform/signup') {
+        const current = releaseStatus();
+        if (!current.available) return sendText(res,503,'Registration is unavailable until the legal documents are published.'), true;
+        return sendHtml(res,200,views.signupPage(current.versions)), true;
+      }
       if (pathname === '/platform/verify') {
         return sendHtml(res, 200, views.verifyPage({ email: String(url.searchParams.get('email') || '') })), true;
       }
       return sendHtml(res, 200, views.resetPage()), true;
     }
-    if (pathname === '/platform/app' || pathname === '/platform/app/') {
+    if (['/platform/app', '/platform/app/', '/platform/review'].includes(pathname)) {
       const who = session.readSession(req);
-      if (!who.ok) return redirect(res, '/platform/login'), true;
-      return sendHtml(res, 200, views.appPage()), true;
+      if (!who.ok) return (redirect(res, '/platform/login'), true);
+      const consent = accounts.consentStatus(getAccount(who.accountId));
+      if (!consent.available) return (sendText(res, 503, 'Legal publication unavailable'), true);
+      if (!consent.ok || pathname === '/platform/review')
+        return (sendHtml(res, 200, reviewPage(consent)), true);
+      return (sendHtml(res, 200, views.appPage(consent.staffNotice)), true);
     }
     if (pathname.startsWith('/platform/') && TYPES[path.extname(pathname)]) {
       const name = path.basename(pathname);
-      if (['app.js', 'controls.js', 'app.css', 'auth.js','reports.js','reports.css',...(billingEnabled()?['billing.js','billing.css','billing-money.js']:[])].includes(name)) return serveStatic(res, path.join(PUBLIC, name)), true;
+      if (
+        [
+          'legal-review.js',
+          'legal-operator.js',
+          'app.js',
+          'controls.js',
+          'app.css',
+          'auth.js',
+          'reports.js',
+          'reports.css',
+          ...(billingEnabled() ? ['billing.js', 'billing.css', 'billing-money.js'] : []),
+        ].includes(name)
+      )
+        return (serveStatic(res, path.join(PUBLIC, name)), true);
     }
     return sendHtml(res, 404, views.notFoundPage()), true;
   }
@@ -221,8 +258,18 @@ export async function handlePlatformRoute(req, res, url) {
   // Unauthenticated endpoints. Rate limited by the accounts module itself.
   if (method === 'POST' && pathname === '/api/platform/signup') {
     const body = await readJsonBody(req);
-    if (!body.ok) return sendJson(res, body.status || 400, { error: body.error }), true;
+    if (!body.ok) return (sendJson(res, body.status || 400, { error: body.error }), true);
+    if (
+      req.headers?.['sec-fetch-site'] === 'cross-site' ||
+      !/^application\/json\b/i.test(req.headers?.['content-type'] || '') ||
+      (req.headers.origin && req.headers.origin !== (platformPublicUrl() || new URL(url).origin))
+    )
+      return (sendJson(res, 403, { error: 'origin_required' }), true);
+    if ('accountId' in body.body || 'slug' in body.body)
+      return (sendJson(res, 400, { error: 'invalid_subject' }), true);
     const result = await accounts.signupStart({
+      displayed: body.body.versions,
+      userAgent: userAgent(req),
       email: body.body.email,
       terms: body.body.terms === true,
       privacy: body.body.privacy === true,
@@ -241,8 +288,16 @@ export async function handlePlatformRoute(req, res, url) {
       ip,
     });
     if (!result.ok) return sendJson(res, result.status || 400, result), true;
-    const issued = session.issueSession(result.account.id, { ip, userAgent: userAgent(req) });
-    return sendJson(res, 200, { ok: true, account: accountPayload(result.account) }, { 'Set-Cookie': issued.cookies }), true;
+    const issued = session.issueSession(result.account.id);
+    return (
+      sendJson(
+        res,
+        200,
+        { ok: true, account: accountPayload(result.account) },
+        cookieHeaders(issued.cookies),
+      ),
+      true
+    );
   }
 
   if (method === 'POST' && pathname === '/api/platform/login') {
@@ -250,12 +305,20 @@ export async function handlePlatformRoute(req, res, url) {
     if (!body.ok) return sendJson(res, body.status || 400, { error: body.error }), true;
     const result = accounts.login({ email: body.body.email, password: body.body.password, ip });
     if (!result.ok) {
-      recordAudit({ action: 'login_failed', detail: { email: String(body.body.email || '').slice(0, 60) }, ip, ok: false });
-      return sendJson(res, result.status || 401, result), true;
+      recordAudit({ action: 'login_failed', ok: false });
+      return (sendJson(res, result.status || 401, result), true);
     }
-    const issued = session.issueSession(result.account.id, { ip, userAgent: userAgent(req) });
+    const issued = session.issueSession(result.account.id);
     recordAudit({ action: 'login', accountId: result.account.id, ip });
-    return sendJson(res, 200, { ok: true, account: accountPayload(result.account) }, { 'Set-Cookie': issued.cookies }), true;
+    return (
+      sendJson(
+        res,
+        200,
+        { ok: true, account: accountPayload(result.account) },
+        cookieHeaders(issued.cookies),
+      ),
+      true
+    );
   }
 
   if (method === 'POST' && pathname === '/api/platform/password/forgot') {
@@ -282,11 +345,30 @@ export async function handlePlatformRoute(req, res, url) {
   if (!who.ok) return unauthenticated(res, !html&&!billingPage), true;
   const account = getAccount(who.accountId);
   if (!account || account.status !== 'active') {
-    return sendJson(res, 401, { error: 'unauthorised' }, { 'Set-Cookie': session.clearCookies() }), true;
+    return (sendJson(res, 401, { error: 'unauthorised' }, cookieHeaders(session.clearCookies())), true);
   }
   const consent = accounts.consentStatus(account);
-  if (!consent.ok && pathname !== '/api/platform/logout' && pathname !== '/api/platform/me') {
-    return sendJson(res, 409, { error: 'consent_required', missing: consent.missing, versions: CONSENT }), true;
+  const dpaRoute = /^\/api\/platform\/tenants\/[a-z0-9-]{2,40}\/legal\/dpa$/.test(pathname);
+  if (
+    !consent.ok &&
+    !dpaRoute &&
+    ![
+      '/api/platform/logout',
+      '/api/platform/account/accept',
+      '/api/platform/account/export',
+      '/api/platform/account/delete',
+    ].includes(pathname)
+  ) {
+    if (html || billingPage) return (redirect(res, '/platform/review'), true);
+    return (
+      sendJson(res, 409, {
+        error: 'consent_required',
+        missing: consent.missing,
+        dpaMissing: consent.dpaMissing,
+        versions: consent.versions,
+      }),
+      true
+    );
   }
 
   const general = rateLimit(`platform-api:${account.id}`, { max: 300, windowMs: 60000 });
@@ -299,6 +381,10 @@ export async function handlePlatformRoute(req, res, url) {
     }
   }
 
+  if (pathname === '/api/platform/account/accept' && method === 'POST') {
+    await acceptLegal(req, res, { who });
+    return true;
+  }
   // ── account-level routes ─────────────────────────────────
   if (pathname === '/api/platform/me' && method === 'GET') {
     return (
@@ -332,7 +418,7 @@ export async function handlePlatformRoute(req, res, url) {
   if (pathname === '/api/platform/logout' && method === 'POST') {
     session.revokeSession(who.sessionId);
     recordAudit({ action: 'logout', accountId: account.id, ip });
-    return sendJson(res, 200, { ok: true }, { 'Set-Cookie': session.clearCookies() }), true;
+    return (sendJson(res, 200, { ok: true }, cookieHeaders(session.clearCookies())), true);
   }
 
   if (pathname === '/api/platform/account/export' && method === 'POST') {
@@ -366,8 +452,8 @@ export async function handlePlatformRoute(req, res, url) {
       if (!deleted.ok) return sendJson(res, 503, deleted), true;
     }
     scrubAccount(account.id);
-    recordAudit({ action: 'account_deleted', accountId: account.id, ip });
-    return sendJson(res, 200, { ok: true, deleted: true }, { 'Set-Cookie': session.clearCookies() }), true;
+    recordAudit({ action: 'account_deleted' });
+    return (sendJson(res, 200, { ok: true, deleted: true }, cookieHeaders(session.clearCookies())), true);
   }
 
   if (pathname === '/api/platform/notifications/read' && method === 'POST') {
@@ -384,12 +470,26 @@ export async function handlePlatformRoute(req, res, url) {
     const limited = rateLimit(`platform-create:${account.id}`, { max: 5, windowMs: 60 * 60000 });
     if (!limited.ok) return sendJson(res, 429, { error: 'too_many_requests', retryAfter: limited.retryAfter }), true;
     const body = await readJsonBody(req);
-    if (!body.ok) return sendJson(res, body.status || 400, { error: body.error }), true;
+    if (!body.ok) return (sendJson(res, body.status || 400, { error: body.error }), true);
+    const legal = releaseStatus(),
+      hasDpa = 'dpa' in body.body;
+    if ((legal.published || hasDpa) && !hasReceiptCsrf(req, who))
+      return (sendJson(res, 403, { error: 'csrf' }), true);
+    if (!sameActiveSubject(req, account.id) || 'accountId' in body.body || 'slug' in body.body)
+      return (sendJson(res, 403, { error: 'invalid_subject' }), true);
+    if (
+      (legal.published || hasDpa) &&
+      (body.body.dpa !== true || body.body.dpaVersion !== legal.versions.dpa)
+    )
+      return (sendJson(res, 409, { error: 'dpa_acceptance_required', version: legal.versions.dpa }), true);
     const { name, number, template = null, city = '', languages = null, hours = '' } = body.body;
     if (!String(name || '').trim()) return sendJson(res, 400, { error: 'name_required' }), true;
 
     const result = await provisionTenant({
       enforceLegacyLimit: true,
+      dpaAcceptance: hasDpa
+        ? { accepted: body.body.dpa, version: body.body.dpaVersion, ip, userAgent: userAgent(req) }
+        : null,
       accountId: account.id,
       name: String(name).trim().slice(0, 120),
       number,
@@ -429,12 +529,26 @@ export async function handlePlatformRoute(req, res, url) {
     const membership = tenantForAccount(account.id, slug);
     if (!membership) return sendJson(res, 404, { error: 'not_found' }), true;
     const owner = membership.member_role === 'owner';
+    if (rest === '/legal/dpa' && method === 'POST') {
+      if (!owner) return (sendJson(res, 403, { error: 'owner_only' }), true);
+      await acceptLegal(req, res, { who, slug });
+      return true;
+    }
     if (rest === '/billing' || rest.startsWith('/billing/')) {
-      await customerRoute(req, res, { slug, rest, html: billingPage });
+      await customerRoute(req, res, { slug, rest, html: billingPage, staffNotice: consent.staffNotice });
       return true;
     }
     if (rest.startsWith('/reports/')) {
-      await reportRoute(req, res, url, { slug, rest, owner, html, accountId: account.id, who, ip });
+      await reportRoute(req, res, url, {
+        slug,
+        rest,
+        owner,
+        html,
+        accountId: account.id,
+        who,
+        ip,
+        staffNotice: consent.staffNotice,
+      });
       return true;
     }
     if (!owner && method !== 'GET') return (sendJson(res, 403, { error: 'owner_only' }), true);

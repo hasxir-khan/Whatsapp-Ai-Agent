@@ -1,3 +1,4 @@
+import { sendWithDisclosure } from './firstReplyDisclosure.js';
 import { period } from './reportCalendar.js';
 // src/services/growth.js
 // The shared safety layer for every proactive message this bot ever sends.
@@ -244,7 +245,7 @@ export async function sendProactively({
 
   const jid = `${number}@s.whatsapp.net`;
   try {
-    await transport.sendMessage(jid, { text });
+    await sendWithDisclosure(transport, jid, { text });
   } catch (err) {
     const held = /24h|window|template/i.test(err.message || '');
     logGrowthSend({

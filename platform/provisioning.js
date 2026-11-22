@@ -1,4 +1,5 @@
-import { claimTrialInTransaction } from './accounts.js';
+import { releaseStatus, saveReceipt } from './legal/store.js';
+import { claimTrialInTransaction, getAccount, consentStatus } from './accounts.js';
 import { billingEnabled } from './env.js';
 import { initCatalog } from './billing/catalog.js';
 import { accountCapacity, openSubscription, subscription, warnLimit } from './billing/subscriptions.js';
@@ -173,6 +174,7 @@ export function beginProvisioning({
   planId = null,
   now = Date.now(),
   enforceLegacyLimit = false,
+  dpaAcceptance = null,
 }) {
   // Seed outside this transaction; publishing a catalog version takes its own lock.
   if (billingEnabled()) initCatalog(now);
@@ -209,6 +211,25 @@ export function beginProvisioning({
           message: `Your plan covers ${limit} WhatsApp number${limit === 1 ? '' : 's'}. Upgrade to add another assistant.`,
         };
     }
+    const legal = releaseStatus();
+    // Only versionless legacy clients in an unpublished development installation
+    // retain the old create contract. This path never manufactures a DPA receipt.
+    const needsDpa =
+      legal.published ||
+      dpaAcceptance ||
+      get(
+        "SELECT 1 FROM legal_acceptances WHERE account_id=? AND kind='terms' AND version LIKE 'template:%' LIMIT 1",
+        [accountId],
+      );
+    if (!legal.available) return { ok: false, error: 'legal_unavailable', status: 503 };
+    if (needsDpa) {
+      const account = getAccount(accountId),
+        consents = consentStatus(account);
+      if (account?.status !== 'active' || !consents.ok || consents.missing.length)
+        return { ok: false, status: 409, error: 'consent_required' };
+    }
+    if (needsDpa && !(dpaAcceptance?.accepted === true && dpaAcceptance.version === legal.versions.dpa))
+      return { ok: false, error: 'dpa_acceptance_required', version: legal.versions.dpa, status: 409 };
     const stamp = new Date(Number(now)).toISOString();
     if (numberOwner(number)) return { ok: false, error: 'number_in_use' };
     run(
@@ -222,6 +243,18 @@ export function beginProvisioning({
       'owner',
       stamp,
     ]);
+    if (dpaAcceptance) {
+      saveReceipt({
+        accountId,
+        slug,
+        kind: 'dpa',
+        status: legal,
+        now,
+        ip: dpaAcceptance.ip,
+        userAgent: dpaAcceptance.userAgent,
+      });
+      recordAudit({ accountId, tenant: slug, action: 'dpa_accepted' });
+    }
     return { ok: true, tenant: getTenant(slug), created: true };
   });
 }
@@ -242,6 +275,7 @@ export async function provisionTenant({
   currency = 'PKR',
   slug: wantedSlug = null,
   enforceLegacyLimit = false,
+  dpaAcceptance = null,
   profileDraft = null,
   ip = null,
   now = Date.now(),
@@ -268,7 +302,16 @@ export async function provisionTenant({
   }
   if (!validateSlug(slug)) return { ok: false, error: 'bad_slug' };
 
-  const begun = beginProvisioning({ accountId, slug, name, number: digits, template, now, enforceLegacyLimit });
+  const begun = beginProvisioning({
+    accountId,
+    slug,
+    name,
+    number: digits,
+    template,
+    now,
+    enforceLegacyLimit,
+    dpaAcceptance,
+  });
   if (!begun.ok) return begun;
   const tenant = begun.tenant;
   if (tenant.account_id !== accountId) return { ok: false, error: 'slug_taken' };
@@ -503,6 +546,11 @@ async function removeStoppedTenant(slug, accountId, ip, stop, guard) {
     } catch (err) {
       if (err.message !== 'not_found') return { ok: false, error: 'tenant_cleanup_failed' };
     }
+    run('DELETE FROM legal_acceptances WHERE slug=?', [slug]);
+    run(
+      "UPDATE platform_audit SET account_id=NULL,tenant=NULL,detail=NULL WHERE tenant=? AND action='dpa_accepted'",
+      [slug],
+    );
     eraseReports(slug);
     eraseBilling(slug);
     run('DELETE FROM tenants WHERE slug = ?', [slug]);

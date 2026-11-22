@@ -4,6 +4,7 @@ import path from 'node:path';
 import { createPostgres } from './postgres.js';
 import { platformDir } from '../env.js';
 import { tables } from './sql.js';
+import { migrations } from './migrate.js';
 import { endpoint } from './config.js';
 
 const acl = `FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='platform'`;
@@ -105,7 +106,7 @@ export async function verifySecurity({ canary = false, short = false, key = 'PLA
         );
         // Compare effective DML on each table to the reviewed grants, not just
         // access to the sentinel. In particular the migration ledger is read-only.
-        const ddl = fs.readFileSync(new URL('./migrations/001_platform.sql', import.meta.url), 'utf8');
+        const ddl = migrations().map(m => m.sql).join('\n');
         const grants = new Map(
           [...ddl.matchAll(/^GRANT ([A-Z, ]+) ON TABLE platform\.(\w+) TO platform_app;/gm)].map((m) => [
             m[2],

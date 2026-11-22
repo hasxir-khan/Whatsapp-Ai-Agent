@@ -1282,7 +1282,7 @@ export function webSecurityStatus() {
 
 let startedServer = null;
 
-export function startServer({ handleRoute = null } = {}) {
+export function startServer({ handleRoute = null, publicRoute = null } = {}) {
   if (!config.server.enabled) {
     console.log('🌐 Dashboard disabled (ENABLE_WEB=false)');
     return null;
@@ -1311,6 +1311,10 @@ export function startServer({ handleRoute = null } = {}) {
       for (const [k, v] of Object.entries(SECURITY_HEADERS)) {
         if (!res.hasHeader?.(k)) res.setHeader(k, v);
       }
+
+      // A dedicated public marketing host must never run a private token exchange,
+      // webhook, or worker route, even when the platform is mounted.
+      if (publicRoute && (await publicRoute(req, res, url))) return;
 
       if (process.env.TENANT_WORKER_MODE === 'link' &&
           (req.method !== 'GET' || !['/api/status', '/qr.png', '/health'].includes(url.pathname))) {

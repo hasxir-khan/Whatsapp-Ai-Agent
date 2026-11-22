@@ -31,6 +31,8 @@ function inspect(v) {
   return Object.entries(v).some(([k, x]) => forbiddenKey.test(k) || inspect(x));
 }
 function values(table, cols, r) {
+  if (['consents','sessions','platform_audit'].includes(table) && r.ip != null) throw Error('privacy_review_required:'+table);
+  if (table === 'legal_acceptances' && !/^[a-f0-9]{64}$/.test(r.fingerprint)) throw Error('privacy_review_required:legal_acceptances');
   const vals = cols.map((c) => {
     let v = r[c.name];
     if (v == null) return null;

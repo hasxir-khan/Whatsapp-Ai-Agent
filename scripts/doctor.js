@@ -1256,6 +1256,7 @@ async function main() {
     const check = await doctorDiagnostics();
     for (const code of check.errors) { bad(remedy[code]); problems.push(code); }
     for (const code of check.warnings) warn(remedy[code]);
+    for (const issue of check.legal?.warnings || []) warn('Legal publication: ' + issue + ' — review public facts, settings and effective release at /platform/operator/legal.');
     if (!check.enabled) info('Platform disabled.');
     else if (!check.errors.length && !check.warnings.length) ok('Configuration and stored key envelopes checked.');
   }

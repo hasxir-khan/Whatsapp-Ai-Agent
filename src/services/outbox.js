@@ -14,6 +14,7 @@
 // process is off), but it now survives flaky internet, reconnects and restarts
 // without eating client messages.
 
+import { sendWithDisclosure } from './firstReplyDisclosure.js';
 import { isPrivateMedia } from './ephemeralMedia.js';
 import { config } from '../config/env.js';
 import {
@@ -54,11 +55,11 @@ const kindOf = (payload = {}) => {
  */
 export async function sendReliable(sock, jid, payload) {
   if (config.dryRun) {
-    return sock.sendMessage(jid, payload);
+    return sendWithDisclosure(sock, jid, payload);
   }
 
   try {
-    return await sock.sendMessage(jid, payload);
+    return await sendWithDisclosure(sock, jid, payload);
   } catch (err) {
     if (isPrivateMedia()) throw new Error('private_media_send_failed');
     if (!isRetryable(err)) throw err;
@@ -101,7 +102,7 @@ export async function flushOutbox(sock, { limit = 25 } = {}) {
     }
 
     try {
-      await sock.sendMessage(row.jid, payload);
+      await sendWithDisclosure(sock, row.jid, payload);
       updateOutbox(row.id, { status: 'sent' });
       sent += 1;
     } catch (err) {

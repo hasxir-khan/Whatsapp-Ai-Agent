@@ -120,7 +120,7 @@ function reportOnline(t) {
   }
 }
 
-export async function boot({ handleRoute = null } = {}) {
+export async function boot({ handleRoute = null, publicRoute = null } = {}) {
   banner();
 
   const problems = assertConfig();
@@ -172,7 +172,7 @@ export async function boot({ handleRoute = null } = {}) {
   const cleanupTimer = setInterval(sweepTemp, 30 * 60 * 1000);
   cleanupTimer.unref?.();
 
-  startServer({ handleRoute });
+  startServer({ handleRoute, publicRoute });
 
   if (!hasLLM()) {
     console.warn('⚠️  No AI provider key set — the bot will answer with placeholders only.');

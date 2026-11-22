@@ -56,7 +56,7 @@ integration(
   'concurrent fresh migrations, repeat, tampered history refused; real read-only RLS/ACL checks and negative configurations',
   async (f) => {
     const wins = await Promise.all([f.migrate(), f.migrate()]);
-    assert.deepEqual(wins.map((r) => r.applied).sort(), [0, 2]);
+    assert.deepEqual(wins.map((r) => r.applied).sort(), [0, 3]);
     assert.equal((await f.migrate()).applied, 0);
     const before = (
       await f.root.query('SELECT version,checksum FROM platform.schema_migrations ORDER BY version')
@@ -263,7 +263,7 @@ integration(
     assert.equal((await f.root.query('SELECT * FROM platform.accounts')).rowCount, 0);
     const logged = cli('migrate', opts);
     assert.equal(logged.mode, 'copied');
-    assert.equal(Object.keys(logged.tables).length, 43);
+    assert.equal(Object.keys(logged.tables).length, 46);
     assert.deepEqual(logged.tables, dry.tables);
     assert.equal(cli('migrate', opts).mode, 'already-identical');
     assert.deepEqual(fs.readFileSync(file), original);
@@ -288,7 +288,7 @@ integration(
     const { restoreScratch } = await import('../storage/backup.js');
     process.env.PLATFORM_BACKUP_KEY = randomBytes(32).toString('hex');
     const output = path.join(root, 'safe.dump.gcm');
-    assert.equal(cli('backup', ['--output', output, '--encrypt']).tables, 45);
+    assert.equal(cli('backup', ['--output', output, '--encrypt']).tables, 48);
     assert.equal(fs.statSync(output).mode & 0o777, 0o600);
     assert.ok(!fs.readFileSync(output).includes(marker));
     const scratch = 'platform_restore_' + randomBytes(8).toString('hex');

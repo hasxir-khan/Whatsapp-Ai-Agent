@@ -12,6 +12,7 @@
 //     Anything else is held and the owner is told — never dropped silently.
 
 import { boundedMedia, mediaByteLimit, mediaTimeout, MediaTooBigError } from '../services/media.js';
+import { originalBeforeNotice } from '../services/firstReplyDisclosure.js';
 import { isPrivateMedia } from '../services/ephemeralMedia.js';
 import crypto from 'node:crypto';
 import { config } from '../config/env.js';
@@ -384,6 +385,8 @@ export class CloudTransport extends Transport {
     if (this.windowOpen(number)) {
       return this.postMessage(number, message, { kind: payloadKind(payload) });
     }
+    const original = originalBeforeNotice(payload);
+    if (original) return { ...(await this.outsideWindow(number, jid, original)), noticeDeferred: true };
     return this.outsideWindow(number, jid, payload, message);
   }
 
