@@ -1,4 +1,5 @@
-import {billingLimit} from './billingLease.js';
+import { outboundWindowHours, retentionDays } from '../utils/dbPolicy.js';
+export { retentionDays };
 // src/services/privacy.js
 // Privacy tools: get your data out, and get it gone.
 //
@@ -38,6 +39,8 @@ import {
   get,
   run,
   saveDB,
+  commitForget,
+  isForgotten,
   logEvent,
   addPrivacyRequest,
   pendingPrivacyRequests,
@@ -76,8 +79,11 @@ export function exportContact(rawNumber) {
   if (!number) return { ok: false, reason: 'invalid_number' };
   const jid = jidFor(number);
 
+  if (isForgotten(number)) return { ok: false, reason: 'forgotten' };
   const contact = get('SELECT * FROM contacts WHERE number = ?', [number]);
-  const messages = all('SELECT role, kind, content, meta, created_at FROM messages WHERE number = ? ORDER BY id', [number]);
+  const days = retentionDays(), cutoff = days ? new Date(Date.now() - days * 86_400_000).toISOString() : '';
+  const messages = all(`SELECT role, kind, CASE WHEN created_at < ? THEN '[purged]' ELSE content END AS content,
+    CASE WHEN created_at < ? THEN NULL ELSE meta END AS meta, created_at FROM messages WHERE number = ? ORDER BY id`, [cutoff, cutoff, number]);
   const facts = all('SELECT key, value, updated_at FROM facts WHERE number = ?', [number]);
   const leads = all('SELECT * FROM leads WHERE number = ?', [number]);
   const bookings = all('SELECT * FROM bookings WHERE chat = ? OR chat = ?', [number, jid]);
@@ -244,6 +250,11 @@ export const CONTACT_TABLES = [
   { table: 'outbox', where: 'jid = ? OR jid = ?' },
   { table: 'outbound_messages', where: 'chat = ? OR chat = ?' },
   { table: 'cloud_messages', where: 'number = ?' },
+  { table: 'cloud_windows', where: 'number = ?' },
+  { table: 'events', where: 'number = ?' },
+  { table: 'tool_confirmations', where: 'chat = ? OR chat = ?' },
+  { table: 'agent_chats', where: 'chat = ? OR chat = ?' },
+  { table: 'agent_events', where: 'chat = ? OR chat = ?' },
   // Conversation Control: the decision log and the review votes are about this
   // person too. A brief has no table of its own — it is a view of `intake`,
   // which is already in this list.
@@ -303,9 +314,6 @@ export function forgetContact(rawNumber, { reason = 'owner_request', now = new D
   const jid = jidFor(number);
   const contact = get('SELECT * FROM contacts WHERE number = ?', [number]);
   const forgottenMarker = contact?.category === 'forgotten';
-  // Outgoing messages held only so a recipient's retry can be answered. They are
-  // this person's messages, so they appear in their export and leave with them.
-  const retryableMessages = outboundFor(number);
   const orderIds = all('SELECT id FROM orders WHERE chat = ? OR chat = ?', [number, jid]).map((row) => row.id);
 
   const removed = {};
@@ -322,24 +330,7 @@ export function forgetContact(rawNumber, { reason = 'owner_request', now = new D
       total += before;
     }
   }
-  // Phase 6: the agent that answered, and its event trail, are about this
-  // person as well.
-  if (featureOn('multiAgent') || process.env.TENANT_DASHBOARD==='1') {
-    for (const table of ['agent_chats', 'agent_events']) {
-      const where = 'chat = ? OR chat = ?';
-      const before = countRows(table, where, [number, jid]);
-      if (before) {
-        run(`DELETE FROM ${table} WHERE ${where}`, [number, jid]);
-        removed[table] = before;
-        total += before;
-      }
-    }
-    try {
-      clearAgentState(jid);
-    } catch {
-      /* memory only */
-    }
-  }
+  clearAgentState(jid);
   // Phase 6 Part 3: the reasoning trail is about this person, so it goes too.
   for (const { table, where } of [
     { table: 'brain_decisions', where: 'chat = ? OR chat = ?' },
@@ -353,9 +344,8 @@ export function forgetContact(rawNumber, { reason = 'owner_request', now = new D
       total += before;
     }
   }
-  // Owner decisions and the proof files behind them. Gated on the flags so a
-  // tenant that never turned them on deletes exactly what it deleted before.
-  if (featureOn('ownerDecisions') || featureOn('paymentReview')) {
+  // Previously enabled features can still have rows after their flag is off.
+  {
     const anonymise = featureOn('ownerDecisions') && decisionsAnonymiseOn();
     const requestIds = all('SELECT id FROM decision_requests WHERE contact = ?', [number]).map((r) => r.id);
     // The files always go; that is the point of the retention promise.
@@ -373,7 +363,7 @@ export function forgetContact(rawNumber, { reason = 'owner_request', now = new D
       const holes = requestIds.map(() => '?').join(',');
       run(`UPDATE decision_events SET reason_text = NULL, actor = 'admin' WHERE request_id IN (${holes})`, requestIds);
       run(`UPDATE decision_requests SET contact = ?, reason_text = NULL, payload = '{"anonymised":true}' WHERE id IN (${holes})`, [anon, ...requestIds]);
-      run(`UPDATE payment_proofs SET contact = ? WHERE contact = ?`, [anon, number]);
+
       removed.decision_requests_anonymised = requestIds.length;
       total += 0;
     } else if (requestIds.length) {
@@ -388,6 +378,17 @@ export function forgetContact(rawNumber, { reason = 'owner_request', now = new D
       run('DELETE FROM decision_requests WHERE contact = ?', [number]);
       removed.decision_requests = requests;
       total += requests;
+    }
+  }
+
+  run('DELETE FROM payment_proofs WHERE contact=?', [number]); // including old masked readings
+  run('DELETE FROM outbound_messages WHERE chat=?', [`${number}@lid`]);
+  run('DELETE FROM incidents WHERE key=?', [`sla:${number}`]);
+  // Structured campaign previews/cache keys and unattributed event detail can
+  // contain the same addressed contact even without a number column on the row.
+  if (/^\d{7,15}$/.test(number)) {
+    for (const [table, col] of [['events','detail'],['settings','value'],['mcp_idempotency','key'],['admin_audit','detail']]) {
+      run(`DELETE FROM ${table} WHERE instr(${col},?) OR instr(${col},?)`, [JSON.stringify(number), jid]);
     }
   }
 
@@ -407,26 +408,13 @@ export function forgetContact(rawNumber, { reason = 'owner_request', now = new D
   // The contact row itself becomes a shell: blocked, paused for a century, and
   // empty. The number stays so the bot can recognise them and stay quiet.
   const pausedUntil = new Date(now.getTime() + 3650 * 86_400_000).toISOString();
-  if (contact) {
-    run(
-      `UPDATE contacts
-          SET name = NULL, push_name = NULL, notes = NULL, assigned_to = NULL,
-              language = NULL, locale = NULL, spam_score = 0, message_count = 0,
-              is_blocked = 1, bot_paused_until = ?, category = 'forgotten', stage = NULL
-        WHERE number = ?`,
-      [pausedUntil, number]
-    );
-    removed.contactShell = 1;
-    total += 1;
-  } else {
-    run(
-      `INSERT INTO contacts (number, jid, category, is_blocked, bot_paused_until, message_count, first_seen, last_seen)
-       VALUES (?,?,?,?,?,?,?,?)`,
-      [number, jid, 'forgotten', 1, pausedUntil, 0, now.toISOString(), now.toISOString()]
-    );
-    removed.contactShell = 1;
-    total += 1;
-  }
+  run('DELETE FROM contacts WHERE number=?', [number]);
+  run(
+    `INSERT INTO contacts (number, category, is_blocked, bot_paused_until, message_count)
+     VALUES (?,?,?,?,0)`, [number, 'forgotten', 1, pausedUntil]
+  );
+  removed.contactShell = 1;
+  total += 1;
 
   // The marker that makes "never message them again" true.
   run('INSERT OR REPLACE INTO growth_optouts (number, reason, source, created_at) VALUES (?,?,?,?)', [
@@ -451,13 +439,12 @@ export function forgetContact(rawNumber, { reason = 'owner_request', now = new D
     /* the folder may not exist on a fresh install */
   }
 
-  saveDB(true);
-
   if (!forgottenMarker || total > 2) {
     logPrivacyAction({ action: 'forget', subjectHash: subjectHash(number), detail: { rows: removed, reason } });
   }
   logEvent('privacy_forget', null, { hash: subjectHash(number), rows: total, already: forgottenMarker });
   resolvePrivacyRequests(number, 'done');
+  commitForget();
 
   return {
     ok: true,
@@ -527,13 +514,6 @@ export function privacyAuditTrail(limit = 10) {
 
 // ── retention ───────────────────────────────────────────────
 
-export function retentionDays() {
-  const days = Number(process.env.PRIVACY_RETENTION_DAYS);
-  const history = billingLimit('history_days', null);
-  if (history) return Math.min(history, days > 0 ? Math.floor(days) : history);
-  return Number.isFinite(days) && days > 0 ? Math.floor(days) : 0;
-}
-
 /**
  * Purge message bodies and media older than the retention window, keeping the
  * row (and therefore the counts) but not the words.
@@ -553,7 +533,7 @@ export function purgeRetention({ days = retentionDays(), now = new Date() } = {}
   // Outgoing payloads kept for retries have their own (much shorter) window;
   // the general retention pass takes them too, so nothing outlives the messages
   // it belongs to.
-  const retryPurged = purgeOutbound({ now });
+  const retryPurged = purgeOutbound({ now, hours: Math.min(window * 24, outboundWindowHours()) });
 
   let media = 0;
   try {

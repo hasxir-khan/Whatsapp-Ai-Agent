@@ -53,3 +53,13 @@ posters/
 # The platform's own state: accounts, usage, audit. Never committed.
 platform/data/
 qr-*.png
+
+# Private tenant SQLite snapshots, restore drills and incident evidence.
+*-backups/
+*.sqlite
+*.db
+*.db.prev
+*.db.quarantine-*
+*.db.safety.json
+*.db.restore-test.json
+*.partial-*

@@ -2346,6 +2346,10 @@ Point Meta's webhook at `https://bot.yourdomain.com/webhook/<slug>` with the ver
 
 ### Backups (the only step people skip)
 
+**Tenant SQLite:** each running worker keeps a previous image and takes a verified daily snapshot outside its live data folder. Run `npm run db:restore-test` with that worker’s tenant environment to restore the newest snapshot to scratch and check its integrity and counts. See the [tenant database restore runbook and safety results](docs/tenant-database-safety.md) for the exact recovery procedure, off-host folder, retention, `.forget` and alert behaviour. Do not delete a damaged database to get the worker running.
+
+The commands below are separate, **manual administrative bundles**, not the daily SQLite backup or its restore test. Stop that tenant’s writer before making or installing a bundle.
+
 ```bash
 node scripts/backup.js default            # this install → backups/default-<time>.json.gz
 node scripts/backup.js ayesha             # a tenant

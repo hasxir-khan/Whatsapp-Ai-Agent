@@ -30,6 +30,7 @@
     "doctor:all": "node scripts/doctor.js all",
     "doctor:live": "node scripts/doctor.js all --live",
     "backup": "node scripts/backup.js",
+    "db:restore-test": "node scripts/db-restore-test.js",
     "restore": "node scripts/restore.js",
     "templates": "node scripts/tenant.js templates",
     "setup": "node scripts/tenant.js setup",

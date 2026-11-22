@@ -27,7 +27,7 @@ import { featureOn } from './profile.js';
 import { isOpen, parseHours } from './hours.js';
 import { tenantBudget, llmStatus } from '../core/llm.js';
 import { decryptRate, unackedCount } from './transportAudit.js';
-import { getUsage, all, get, logEvent } from '../utils/db.js';
+import { dbFile, getUsage, all, get, logEvent } from '../utils/db.js';
 import {
   findOpenIncident,
   openIncident,
@@ -37,6 +37,10 @@ import {
   recentIncidents,
   incidentStats,
 } from '../utils/db.js';
+
+import { quarantineFiles, recordSafety, restoreRecord, safetyState } from '../utils/tenantStore.js';
+import { readJson, regular } from '../utils/dbFiles.js';
+import { verifiedFile } from './dbBackup.js';
 
 // ── settings ────────────────────────────────────────────────
 
@@ -179,25 +183,23 @@ export function setStatfs(impl) {
 
 function diskCheck() {
   const { diskWarnPercent, diskBadPercent } = alertSettings();
+  const unknown = { key: 'disk', kind: 'disk', severity: 'warn', ok: false,
+    detail: `free space unavailable; warn ≤${diskWarnPercent}%, critical ≤${diskBadPercent}%` };
   let stats;
-  try {
-    if (typeof statfsImpl !== 'function') return { key: 'disk', kind: 'disk', ok: true, detail: 'unavailable' };
-    stats = statfsImpl(config.paths.data);
-  } catch {
-    return { key: 'disk', kind: 'disk', ok: true, detail: 'unavailable' };
-  }
+  try { stats = statfsImpl(path.dirname(dbFile())); } catch { return unknown; }
   const total = Number(stats.bsize) * Number(stats.blocks);
   const free = Number(stats.bsize) * Number(stats.bavail ?? stats.bfree);
-  if (!total) return { key: 'disk', kind: 'disk', ok: true, detail: 'unavailable' };
+  if (!(total > 0) || !Number.isFinite(free)) return unknown;
 
   const percentFree = Math.round((free / total) * 100);
+  const detail = `${free} bytes (${percentFree}% free); warn ≤${diskWarnPercent}%, critical ≤${diskBadPercent}%`;
   if (percentFree <= diskBadPercent) {
-    return { key: 'disk', kind: 'disk', severity: 'bad', ok: false, detail: `${percentFree}% free` };
+    return { key: 'disk', kind: 'disk', severity: 'bad', ok: false, detail };
   }
   if (percentFree <= diskWarnPercent) {
-    return { key: 'disk', kind: 'disk', severity: 'warn', ok: false, detail: `${percentFree}% free` };
+    return { key: 'disk', kind: 'disk', severity: 'warn', ok: false, detail };
   }
-  return { key: 'disk', kind: 'disk', ok: true, detail: `${percentFree}% free` };
+  return { key: 'disk', kind: 'disk', ok: true, detail };
 }
 
 function backupCheck(now) {
@@ -221,7 +223,31 @@ function backupCheck(now) {
   if (ageDays >= backupMaxAgeDays) {
     return { key: 'backup', kind: 'backup', severity: 'warn', ok: false, detail: `last backup ${ageDays} days ago` };
   }
-  return { key: 'backup', kind: 'backup', ok: true, detail: `${ageDays}d old` };
+  return { key: 'backup', kind: 'backup', ok: true, detail: `manual bundle only (unverified), ${ageDays}d old` };
+}
+
+// Same data and thresholds for both owner commands, doctor and the monitor.
+export function databaseChecks(now = new Date()) {
+  const file = dbFile(), disk = diskCheck();
+  try {
+    const state = safetyState(file), restore = readJson(restoreRecord(file));
+    const checked = state.integrity, good = state.lastGood;
+    const bytes = regular(file)?.size || 0, day = nowIso(now).slice(0, 10);
+    const growth = state.baseline?.day === day ? bytes - state.baseline.bytes : state.baseline?.day < day ? 0 : null;
+    const verified = verifiedFile(file, state);
+    const age = good ? Math.max(0, +now - Date.parse(good.at)) : null;
+    const stale = good ? !verified || age > 48 * 3_600_000 : +now - Date.parse(state.initializedAt) > 48 * 3_600_000;
+    const failed = state.attempt?.result === 'failed' || state.attempt?.mirror === 'failed';
+    const quarantine = quarantineFiles(file).length;
+    return [disk,
+      { key: 'db_size', kind: 'db_size', ok: true, detail: `${bytes} bytes; daily growth ${growth === null ? 'not sampled yet' : `${growth} bytes (UTC)`}` },
+      { key: 'db_backup', kind: 'db_backup', severity: 'warn', ok: !stale && !failed,
+        detail: `last good: ${good ? `${good.at} (${Math.floor(age / 3_600_000)}h ago; ${verified ? 'verified' : 'no longer eligible'})` : 'none'}; limit 48h; last attempt: ${state.attempt?.result || 'not run'}${state.attempt?.mirror ? `; off-host: ${state.attempt.mirror}` : ''}` },
+      { key: 'db_integrity', kind: 'db_integrity', severity: 'bad', ok: checked?.result !== 'failed', detail: checked ? `${checked.result} at ${checked.at} (${checked.source || 'live'})` : 'not checked yet' },
+      { key: 'db_quarantine', kind: 'db_quarantine', severity: 'bad', ok: !quarantine, detail: `${quarantine} quarantined; last recovery: ${state.recovery?.source || 'none'}` },
+      { key: 'db_restore', kind: 'db_restore', ok: restore.result !== 'failed', severity: 'warn', detail: restore.result ? `${restore.result} at ${restore.at}` : 'not tested yet' },
+    ];
+  } catch { return [disk, { key: 'db_integrity', kind: 'db_integrity', severity: 'bad', ok: false, detail: 'database safety records unavailable' }]; }
 }
 
 /**
@@ -340,8 +366,8 @@ export function runChecks(now = new Date()) {
     outboxCheck(now),
     llmCheck(now),
     tenantBudgetCheck(),
-    diskCheck(),
-    backupCheck(now),
+    ...databaseChecks(now),
+    ...(process.env.BACKUP_DIR ? [backupCheck(now)] : []), // optional legacy bundle monitor, never evidence of SQLite health
     decryptCheck(now),
     deliveryCheck(now),
     ...slaCheck(now),
@@ -371,7 +397,11 @@ const KIND_LABELS = {
   llm: 'AI provider',
   tenant_budget: 'Tenant AI budget',
   disk: 'Disk space',
-  backup: 'Backups',
+  backup: 'Manual backup bundles',
+  db_backup: 'Verified database backup',
+  db_integrity: 'Database integrity',
+  db_quarantine: 'Database quarantine',
+  db_restore: 'Database restore drill',
   sla: 'A chat is waiting',
   decrypt: 'Messages failing to decrypt',
   delivery: 'Outgoing messages not acknowledged',
@@ -440,6 +470,25 @@ export async function postWebhook(payload, { url = process.env.ALERT_WEBHOOK_URL
   }
 }
 
+// One incident, one notification per available channel, even when the live DB
+// cannot be opened. Keep failed channels pending for the next online check.
+let recoveryDelivery;
+export function notifyDatabaseRecovery() {
+  if (recoveryDelivery) return recoveryDelivery;
+  recoveryDelivery = (async () => {
+    const file = dbFile(), r = safetyState(file).recovery;
+    if (!r || (r.ownerSent && (r.webhookSent || !process.env.ALERT_WEBHOOK_URL))) return;
+    const detail = `Database integrity incident${r.quarantined ? '; live file quarantined' : ''}. Recovery source: ${r.source}. See the database restore runbook.`;
+    const mark = key => {
+      const current = safetyState(file).recovery;
+      if (current?.id === r.id) recordSafety(file, { recovery: { ...current, [key]: true } });
+    };
+    if (!r.ownerSent && await sendOwner(detail)) mark('ownerSent');
+    if (!r.webhookSent && process.env.ALERT_WEBHOOK_URL && (await postWebhook({ type: 'incident', kind: 'db_integrity', detail, at: r.at })).ok) mark('webhookSent');
+  })().finally(() => { recoveryDelivery = null; });
+  return recoveryDelivery;
+}
+
 // ── one pass over the checks ────────────────────────────────
 
 /**
@@ -448,8 +497,15 @@ export async function postWebhook(payload, { url = process.env.ALERT_WEBHOOK_URL
  *
  * @returns {Promise<{opened:Array, resolved:Array, notified:Array, checks:Array}>}
  */
-export async function runHealthCheck(now = new Date(), { notify = true } = {}) {
+let checking;
+export function runHealthCheck(now = new Date(), options) {
+  return checking ||= checkOnce(now, options).finally(() => { checking = null; });
+}
+async function checkOnce(now, { notify = true } = {}) {
   const result = { opened: [], resolved: [], notified: [], checks: [] };
+  if (notify) {
+    try { await notifyDatabaseRecovery(); } catch { /* unreadable status is a failing integrity check below */ }
+  }
   if (!alertsEnabled()) return result;
 
   let checks;
@@ -490,11 +546,16 @@ export async function runHealthCheck(now = new Date(), { notify = true } = {}) {
     }
 
     const lastNotified = incident.notified_at ? new Date(incident.notified_at).getTime() : 0;
-    const due = !lastNotified || new Date(now).getTime() - lastNotified >= cooldownMs;
+    // Integrity/quarantine share the persistent recovery notice above.
+    if (['db_integrity', 'db_quarantine'].includes(check.key)) {
+      try { if (safetyState(dbFile()).recovery) continue; } catch { /* report the unreadable record */ }
+    }
+    const once = check.key === 'disk' || check.key.startsWith('db_');
+    const due = !lastNotified || (!once && new Date(now).getTime() - lastNotified >= cooldownMs);
     if (notify && due) {
       const text = alertText(incident);
       const sent = await sendOwner(text);
-      await postWebhook({
+      const webhook = await postWebhook({
         type: 'incident',
         kind: incident.kind,
         severity: incident.severity,
@@ -502,6 +563,7 @@ export async function runHealthCheck(now = new Date(), { notify = true } = {}) {
         tenant: config.tenant.slug,
         at: nowIso(now),
       });
+      if (once && !sent && !webhook.ok) continue;
       markIncidentNotified(incident.id, nowIso(now));
       result.notified.push({ id: incident.id, kind: incident.kind, viaWhatsApp: sent });
     }
@@ -513,7 +575,7 @@ export async function runHealthCheck(now = new Date(), { notify = true } = {}) {
     resolveIncident(incident.id);
     result.resolved.push(incident);
     logEvent('health_recovered', null, { kind: incident.kind });
-    if (notify) {
+    if (notify && !['db_integrity','db_quarantine'].includes(incident.key)) {
       await sendOwner(recoveryText(incident));
       await postWebhook({
         type: 'recovery',
@@ -533,7 +595,7 @@ let timer = null;
 
 export function startHealthMonitor({ intervalMs = Number(process.env.HEALTH_CHECK_SECONDS || 60) * 1000, onError = null } = {}) {
   if (timer) return timer;
-  if (!alertsEnabled()) return null;
+  if (!alertsEnabled() && !safetyState(dbFile()).recovery) return null;
   // First pass shortly after boot: a crash-looping bot should say so early.
   timer = setInterval(() => {
     runHealthCheck().catch((err) => {

@@ -154,6 +154,7 @@ export async function handleIncoming(transport, rawIncoming, { now = null } = {}
     const privateInput = protectedTurn(incoming);
     const info = privateInput ? { ...incoming, text: '', caption: '' } : incoming;
     const number = incoming.number;
+    if (!incoming.fromMe && db.isForgotten(number)) return; // before remembering or attributing this contact again
 
     const lease = workerAccess(clock());
     if (lease) {

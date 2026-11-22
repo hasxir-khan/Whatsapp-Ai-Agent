@@ -18,10 +18,11 @@
 //     with them), and by the general retention purge.
 
 import { isPrivateMedia } from './ephemeralMedia.js';
-import { run, all, get } from '../utils/db.js';
+import { run, all, get, saveDB } from '../utils/db.js';
 import { config } from '../config/env.js';
 
-const DEFAULT_HOURS = 48;
+import { DEFAULT_HOURS, outboundWindowHours, retentionDays } from '../utils/dbPolicy.js';
+export { outboundWindowHours };
 const DEFAULT_MAX_ROWS = 5000;
 const DEFAULT_MAX_BYTES = 4096;
 
@@ -30,11 +31,6 @@ export function outboundStoreEnabled() {
   const raw = process.env.OUTBOUND_STORE;
   if (raw === undefined || raw === '') return true;
   return !['0', 'false', 'off', 'no'].includes(String(raw).toLowerCase());
-}
-
-export function outboundWindowHours() {
-  const hours = Number(process.env.GETMESSAGE_HOURS);
-  return Number.isFinite(hours) && hours > 0 ? Math.min(24 * 14, Math.floor(hours)) : DEFAULT_HOURS;
 }
 
 export function outboundMaxRows() {
@@ -94,6 +90,7 @@ export function storeOutbound({ id, jid = null, payload = {}, now = new Date() }
     );
     // Cheap with the index, and it keeps the cap honest even on a busy day.
     purgeOutbound({ now: when });
+    saveDB();
     return { stored: true, id: String(id) };
   } catch {
     // A store failure must never fail a send.
@@ -193,10 +190,12 @@ export function outboundStoreLine({ now = new Date() } = {}) {
 export function outboundFor(rawNumber) {
   const digits = String(rawNumber || '').replace(/[^\d]/g, '');
   if (!digits) return [];
+  const days = retentionDays();
+  const hours = Math.min(outboundWindowHours(), days > 0 ? days * 24 : Infinity);
   try {
-    return all('SELECT created_at, expires_at, kind, body FROM outbound_messages WHERE chat = ? OR chat = ? ORDER BY created_at', [
+    return all('SELECT created_at, expires_at, kind, body FROM outbound_messages WHERE (chat = ? OR chat = ?) AND expires_at > ? AND created_at >= ? ORDER BY created_at', [
       `${digits}@s.whatsapp.net`,
-      `${digits}@lid`,
+      `${digits}@lid`, new Date().toISOString(), new Date(Date.now() - hours * 3_600_000).toISOString(),
     ]).map((row) => {
       let text = null;
       try {

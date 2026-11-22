@@ -709,6 +709,7 @@ export async function handleOwnerCommand(sock, chatJid, text, from = config.owne
         '*System status*',
         `Owner: ${config.owner.name} (+${config.owner.number})`,
         `Memory: ${stats.contacts} contacts · ${stats.messages} msgs · ${stats.leads} leads`,
+        ...(await import('../services/health.js')).databaseChecks(nowDate).map(c => `${c.kind}: ${c.detail}`),
         `AI: ${llm.providers.join(', ') || 'none'} (${llm.quota.used}/${llm.quota.limit} calls today)`,
         `Eyes: ${vision.providers.join(', ') || 'none'}${vision.nativeVideo ? ' · video native' : video.frames ? ' · video via frames' : ''}`,
         `Ears: ${sttEnabled() ? 'whisper' : 'off'}`,
@@ -1360,7 +1361,7 @@ export async function handleOwnerCommand(sock, chatJid, text, from = config.owne
         return { handled: true };
       } catch (err) {
         return { handled: true, reply: `Export failed: ${err.message}` };
-      }
+      } finally { fs.rmSync(file, { force: true }); }
     }
 
     case 'sync': {

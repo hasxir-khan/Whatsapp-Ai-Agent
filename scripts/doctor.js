@@ -300,7 +300,7 @@ async function checkBusiness() {
   if (fs.existsSync(dbFile)) {
     try {
       const { initDB, knowledgeStats } = await import('../src/utils/db.js');
-      await initDB({ file: dbFile });
+      await initDB({ file: dbFile, readOnly: true });
       const stats = knowledgeStats();
       if (stats.sources) ok(`Knowledge base: ${stats.sources} documents · ${stats.chunks} chunks`);
       else info('Knowledge base is empty — add documents with: node scripts/tenant.js learn <slug> <file|url>');
@@ -454,14 +454,16 @@ async function checkMedia() {
 async function checkMemory() {
   section('Memory (SQLite)');
   try {
-    const { initDB, dbStats } = await import('../src/utils/db.js');
-    await initDB();
+    const { initDB, dbStats, dbFile } = await import('../src/utils/db.js');
+    const { databaseChecks } = await import('../src/services/health.js');
+    for (const check of databaseChecks()) (check.ok ? info : warn)(`${check.kind}: ${check.detail}`);
+    if (!fs.existsSync(dbFile()) && !fs.existsSync(`${dbFile()}.safety.json`)) { info('No database yet'); return; }
+    await initDB({ readOnly: true });
     const stats = dbStats();
-    ok(`database ready — ${stats.contacts} contacts, ${stats.messages} messages, ${stats.leads} leads`);
-    info(`file: ${stats.file} (${(stats.sizeBytes / 1024).toFixed(0)} KB)`);
-  } catch (err) {
-    bad(`database failed: ${err.message}`);
-    problems.push('Delete ./data and restart if the database file is corrupt.');
+    ok(`read-only integrity check passed — ${stats.contacts} contacts, ${stats.messages} messages, ${stats.leads} leads`);
+  } catch {
+    bad('Live database failed its read-only check; no files were changed.');
+    problems.push('Preserve the volume; follow docs/tenant-database-safety.md. Do not delete or initialise data.');
   }
 }
 
@@ -1032,8 +1034,8 @@ async function checkHealthAndPrivacy() {
     if (!settings.includeContent) ok('SLA pings carry no message content');
 
     const dir = backupDir();
-    if (!fs.existsSync(dir)) {
-      warn(`no backup folder at ${dir} — backups stay "missing" until you run npm run backup`);
+    if (process.env.BACKUP_DIR && !fs.existsSync(dir)) {
+      warn(`no manual bundle folder at ${dir} — backups stay "missing" until you run npm run backup`);
       notes.push('Add a cron: npm run backup → backups/, then copy it off the machine.');
     }
   }

@@ -292,7 +292,7 @@ export class CloudTransport extends Transport {
 
         for (const raw of value.messages || []) {
           const incoming = normalizeCloudMessage(raw, { pushName });
-          if (!incoming.number) continue;
+          if (!incoming.number || db.isForgotten(incoming.number)) continue;
 
           // The customer wrote to us: the 24-hour window is open again, so
           // anything we had to hold for them can go out.

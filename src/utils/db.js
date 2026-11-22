@@ -7,6 +7,12 @@ import { initArchive, archiveBeforePurge } from '../services/reportArchive.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import initSqlJs from 'sql.js';
+import { randomUUID } from 'node:crypto';
+import { writeFloor } from './dbSnapshots.js';
+import { TenantStore, safetyState } from './tenantStore.js';
+import { privateDir, publish, regular, syncDir } from './dbFiles.js';
+import { GENERATION, applyExpiry, generation, namespace, openImage, setInternal, suppressionKey } from './dbImages.js';
+import { expiryPolicy } from './dbPolicy.js';
 import { config } from '../config/env.js';
 
 let db = null;
@@ -14,6 +20,9 @@ let dirty = false;
 let saveTimer = null;
 let SQL = null;
 
+let store = null;
+let readonly = false;
+let erasure = null;
 const DB_FILE = path.join(config.paths.data, 'assistant.db');
 
 const SCHEMA = `
@@ -781,24 +790,25 @@ CREATE TABLE IF NOT EXISTS brain_weights (
 );
 `;
 
-export async function initDB({ file = DB_FILE } = {}) {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  SQL = await initSqlJs();
+export const dbFile = () => store?.file || DB_FILE;
 
-  if (fs.existsSync(file)) {
-    try {
-      db = new SQL.Database(fs.readFileSync(file));
-      console.log('💾 Memory loaded from disk');
-    } catch (err) {
-      console.error(`⚠️  Corrupt database (${err.message}) — starting a fresh one`);
-      db = new SQL.Database();
-    }
-  } else {
-    db = new SQL.Database();
-    console.log('💾 New memory created');
+export async function initDB({ file = DB_FILE, readOnly = false } = {}) {
+  file = path.resolve(file);
+  if (db) {
+    if (file !== dbFile() || readOnly !== readonly) throw new Error('Database already open in another mode');
+    return db;
   }
-
-  db.run('PRAGMA journal_mode = MEMORY;');
+  SQL = await initSqlJs();
+  store = new TenantStore(file, SQL);
+  readonly = readOnly;
+  if (readOnly) {
+    if (!regular(file)) throw new Error('No live database');
+    db = openImage(SQL, fs.readFileSync(file), { floor: safetyState(file).floor, tenant: namespace(file) });
+    db.run('PRAGMA query_only=ON');
+    return db; // doctor: no schema setup, timers, repair, chmod or exit writer
+  }
+  db = store.load();
+  configureWriter();
   db.run(SCHEMA);
   if (process.env.TENANT_DASHBOARD === '1') initArchive(db);
   else if (db.exec("SELECT 1 FROM sqlite_master WHERE name='report_coverage'").length) {
@@ -807,15 +817,17 @@ export async function initDB({ file = DB_FILE } = {}) {
     db.run('DELETE FROM report_coverage');
   }
   migrate();
-  saveDB(true);
-
-  // Persist regularly and on exit so a crash never loses a client conversation
-  saveTimer = setInterval(() => saveDB(), 15000);
-  saveTimer.unref?.();
-  process.once('exit', () => saveDB(true));
-  process.once('SIGINT', () => saveDB(true));
-  process.once('SIGTERM', () => saveDB(true));
-
+  // An older fallback may have passed the retention cutoff since it was made.
+  if (store.source !== 'new') applyExpiry(db, expiryPolicy());
+  erasure = generation(db) !== store.floor ? generation(db) : null;
+  persist(true);
+  console.log(store.source === 'new' ? '💾 New memory created' : '💾 Verified memory loaded');
+  startAutoSave();
+  process.once('exit', flushOnExit);
+  for (const signal of ['SIGINT', 'SIGTERM']) process.prependOnceListener(signal, () => {
+    flushOnExit();
+    if (!process.listenerCount(signal)) process.exit(process.exitCode || 0);
+  });
   return db;
 }
 
@@ -865,7 +877,6 @@ export function run(sql, params = []) {
   if (!db) throw new Error('Database not initialised — call initDB() first');
   db.run(sql, params);
   dirty = true;
-  if (!saveTimer) saveDB();
 }
 
 /** Rows as plain objects. */
@@ -887,37 +898,74 @@ export function get(sql, params = []) {
   return all(sql, params)[0] || null;
 }
 
+// sql.js export() closes and reopens the connection, resetting its PRAGMAs.
+function configureWriter() {
+  db.run('PRAGMA journal_mode=MEMORY; PRAGMA secure_delete=ON');
+}
+
+function persist(initial = false) {
+  if (readonly) throw new Error('Read-only database');
+  dirty = true; // also retry a failed forced checkpoint
+  let bytes;
+  try { bytes = db.export(); } finally { configureWriter(); }
+  if (initial) openImage(SQL, bytes, { floor: erasure || store.floor, tenant: namespace(dbFile()) }).close();
+  try { store.save(bytes, { initial, erasure }); }
+  catch { throw new Error('Database checkpoint failed; check free space and permissions'); }
+  dirty = false;
+  erasure = null;
+}
+
 export function saveDB(force = false) {
-  if (!db) return;
-  if (!dirty && !force) return;
-  try {
-    fs.mkdirSync(path.dirname(DB_FILE), { recursive: true });
-    const tmp = `${DB_FILE}.tmp`;
-    fs.writeFileSync(tmp, Buffer.from(db.export()));
-    fs.renameSync(tmp, DB_FILE); // atomic — never leaves a half-written DB
-    dirty = false;
-  } catch (err) {
-    console.error('DB save error:', err.message);
-  }
+  if (db && (dirty || force)) persist();
+}
+
+function flushOnExit() {
+  try { saveDB(); } catch { console.error('Database shutdown checkpoint failed'); process.exitCode = 1; }
 }
 
 export function startAutoSave() {
-  if (saveTimer) return;
-  saveTimer = setInterval(() => saveDB(), 15000);
+  if (saveTimer || readonly) return;
+  saveTimer = setInterval(() => {
+    try { saveDB(); } catch { console.error('Database checkpoint failed; will retry'); }
+  }, 15_000);
   saveTimer.unref?.();
+}
+
+// The caller has removed the subject's rows. Compact legacy free pages, discard
+// server-held owner exports, and fence rollback to a pre-erasure image before
+// acknowledging the request. Previously delivered documents cannot be recalled.
+export function commitForget() {
+  const dir = path.join(path.dirname(dbFile()), 'exports');
+  if (fs.existsSync(dir)) {
+    privateDir(dir);
+    for (const name of fs.readdirSync(dir).filter(n => /^export-[\dTZ-]+\.json$/.test(n))) fs.unlinkSync(path.join(dir, name));
+    syncDir(dir);
+  }
+  erasure = randomUUID();
+  setInternal(db, GENERATION, erasure);
+  db.run('VACUUM');
+  saveDB(true);
+  // Local erasure is already durable. Don't acknowledge off-volume safety
+  // until even a recovery without the live directory has the matching fence.
+  try {
+    writeFloor(dbFile(), store.floor);
+    if (process.env.DB_BACKUP_OFFSITE_DIR) writeFloor(dbFile(), store.floor, { mirror: true });
+  } catch { throw new Error('Live data erased; backup privacy fence pending. Check backup volumes before restoring.'); }
 }
 
 // ════════════════════════════════════════════════════════════
 // Contacts
 // ════════════════════════════════════════════════════════════
 export function getContact(number) {
-  return get('SELECT * FROM contacts WHERE number = ?', [number]);
+  return get('SELECT * FROM contacts WHERE number = ?', [number]) ||
+    (isForgotten(number) ? { number, category: 'forgotten', is_blocked: 1 } : null);
 }
 
 export function upsertContact(number, data = {}) {
   const now = new Date().toISOString();
   const existing = getContact(number);
 
+  if (existing?.category === 'forgotten') return existing;
   if (existing) {
     const fields = [];
     const values = [];
@@ -1027,6 +1075,7 @@ export function enqueueOutbox(jid, payload, { kind = 'text', error = null, statu
     'INSERT INTO outbox (jid, payload, kind, status, error, created_at) VALUES (?, ?, ?, ?, ?, ?)',
     [jid, JSON.stringify(payload), kind, status, error, new Date().toISOString()]
   );
+  saveDB(); // an enqueue is not acknowledged until the retry is durable
   const row = get('SELECT * FROM outbox WHERE status = ? ORDER BY id DESC LIMIT 1', [status]);
   return row;
 }
@@ -1070,6 +1119,7 @@ export function updateOutbox(id, { status, error = null, bumpTries = false } = {
   if (!sets.length) return;
   values.push(id);
   run(`UPDATE outbox SET ${sets.join(', ')} WHERE id = ?`, values);
+  saveDB();
 }
 
 export function outboxStats() {
@@ -1164,6 +1214,7 @@ export function saveMessage(number, role, content, kind = 'text', meta = null) {
     'INSERT INTO messages (number, role, kind, content, meta, created_at) VALUES (?, ?, ?, ?, ?, ?)',
     [number, role, kind, String(content ?? ''), meta ? JSON.stringify(meta) : null, new Date().toISOString()]
   );
+  saveDB(); // do not return a stored message that exists only in WASM memory
 }
 
 export function getMessages(number, limit = 30) {
@@ -1193,6 +1244,7 @@ export function rememberIncoming(msgId, number, kind, body) {
   );
   // keep the table small
   run(`DELETE FROM seen_messages WHERE created_at < datetime('now', '-3 days')`);
+  saveDB();
 }
 
 export function recallIncoming(msgId) {
@@ -1364,6 +1416,7 @@ export function savePending(number, payload, dueAtIso) {
      ON CONFLICT(number) DO UPDATE SET payload = excluded.payload, due_at = excluded.due_at`,
     [number, JSON.stringify(payload), dueAtIso, new Date().toISOString()]
   );
+  saveDB();
 }
 
 export function getPending(number) {
@@ -1465,23 +1518,22 @@ export function dbStats() {
     messages: get('SELECT COUNT(*) AS c FROM messages')?.c || 0,
     leads: get('SELECT COUNT(*) AS c FROM leads')?.c || 0,
     pendingFollowUps: get("SELECT COUNT(*) AS c FROM followups WHERE status = 'pending'")?.c || 0,
-    file: DB_FILE,
-    sizeBytes: fs.existsSync(DB_FILE) ? fs.statSync(DB_FILE).size : 0,
+    file: dbFile(),
+    sizeBytes: regular(dbFile())?.size || 0,
   };
 }
 
 /** Writes a JSON backup into data/exports and returns the path. */
 export function writeExport(data = exportAll()) {
-  const dir = path.join(config.paths.data, 'exports');
-  fs.mkdirSync(dir, { recursive: true });
+  const dir = privateDir(path.join(path.dirname(dbFile()), 'exports'));
   const file = path.join(dir, `export-${new Date().toISOString().replace(/[:.]/g, '-')}.json`);
-  fs.writeFileSync(file, JSON.stringify(data, null, 2));
+  publish(file, JSON.stringify(data, null, 2));
   return file;
 }
 
 export function exportAll() {
   return {
-    contacts: all('SELECT * FROM contacts'),
+    contacts: all("SELECT * FROM contacts WHERE category IS NOT 'forgotten'"),
     leads: all('SELECT * FROM leads'),
     intake: listIntakes(1000),
     // Conversation Control: a brief is a view of `intake` (covered above); the
@@ -2177,8 +2229,12 @@ export function optIn(number) {
   return true;
 }
 
+export function isForgotten(number) {
+  return !!get("SELECT 1 FROM growth_optouts WHERE number IN (?,?) AND reason='forgotten'", [number, suppressionKey(number)]);
+}
+
 export function isOptedOut(number) {
-  return !!get('SELECT * FROM growth_optouts WHERE number = ?', [number]);
+  return !!get('SELECT 1 FROM growth_optouts WHERE number IN (?,?)', [number, suppressionKey(number)]);
 }
 
 export function optOutList(limit = 50) {

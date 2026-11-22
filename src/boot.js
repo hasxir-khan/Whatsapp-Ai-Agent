@@ -8,7 +8,8 @@
 import { config, describeConfig, assertConfig } from './config/env.js';
 import { initDB, startAutoSave, getSetting, logEvent } from './utils/db.js';
 import { startServer } from './server.js';
-import { startHealthMonitor } from './services/health.js';
+import { startDailySnapshots } from './services/dbBackup.js';
+import { startHealthMonitor, notifyDatabaseRecovery } from './services/health.js';
 import { startRetention } from './services/privacy.js';
 import { startOutboundPurge } from './services/outboundStore.js';
 import { acquireSessionLock, releaseSessionLock, lockRefusalMessage } from './services/instanceLock.js';
@@ -81,10 +82,7 @@ function startServices(t) {
 
   startPendingFlusher(t);
 
-  // Reliability alerts and retention run on their own timers, off the message
-  // path: a monitor that needs a customer to write before it notices is not a
-  // monitor. Both are no-ops unless their flag/env is set.
-  startHealthMonitor({ onError: (err) => console.error('Health check failed:', err.message) });
+  // Retention runs on its own timer, off the message path.
   startRetention({ onError: (err) => console.error('Retention purge failed:', err.message) });
   // Outgoing payloads kept for retries expire after 48h by default; hourly is
   // plenty, and the timer is unref'd so it never holds the process open.
@@ -155,8 +153,13 @@ export async function boot({ handleRoute = null } = {}) {
     });
   }
 
-  await initDB();
+  try { await initDB(); } catch (err) {
+    if (err.code === 'DB_RECOVERY_REQUIRED') await notifyDatabaseRecovery();
+    throw err;
+  }
   startAutoSave();
+  startDailySnapshots();
+  startHealthMonitor({ onError: () => console.error('Health check unavailable') }); // webhook still works if WhatsApp never connects
   if (process.env.TENANT_DASHBOARD === '1') (await import('./services/tenantReports.js')).startReportLoop();
   // Only applies WA_SESSION when the local login is missing or corrupt; a
   // healthy session is never overwritten by an older blob.
@@ -237,6 +240,7 @@ export async function boot({ handleRoute = null } = {}) {
         setStatus('online');
         botState.me = { id: transport.phoneId, name: config.bot.name };
       }
+      notifyDatabaseRecovery().catch(() => console.error('Database recovery notification pending'));
       startServices(transport);
       reportOnline(transport);
     }

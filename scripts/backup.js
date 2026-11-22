@@ -21,8 +21,13 @@ import fs from 'node:fs';
 import { ensurePrivateDir, resolveInside, tightenFile, writePrivateFile } from '../src/services/validation.js';
 import path from 'node:path';
 import zlib from 'node:zlib';
+import initSqlJs from 'sql.js';
+import { backupBytes, namespace, openImage } from '../src/utils/dbImages.js';
+import { privateDir, publish, regular } from '../src/utils/dbFiles.js';
+import { safetyState } from '../src/utils/tenantStore.js';
 import { fileURLToPath } from 'node:url';
 
+const SQL = await initSqlJs(); // buildBundle retains its synchronous public API
 const REPO = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 
 const c = {
@@ -61,8 +66,19 @@ export function buildBundle({ slug = 'default', dir, withKeys = false, withSessi
 
   // The database — the only file that really matters.
   const dbFile = path.join(dir, 'data', 'assistant.db');
-  if (fs.existsSync(dbFile)) files['data/assistant.db'] = fs.readFileSync(dbFile).toString('base64');
-  else skipped.push('data/assistant.db (not created yet)');
+  const state = safetyState(dbFile);
+  if (state.initializedAt || state.recovery) {
+    if (!regular(dbFile) || state.tenant !== namespace(dbFile, slug)) throw new Error('No verified database for this tenant');
+    const copy = openImage(SQL, fs.readFileSync(dbFile), { floor: state.floor, tenant: state.tenant });
+    try {
+      files['data/assistant.db'] = backupBytes(copy, state.tenant, { ...state.policy, now }, slug).toString('base64');
+    } finally { copy.close(); }
+    if (safetyState(dbFile).floor !== state.floor) throw new Error('Concurrent erasure: retry backup');
+  } else if (regular(dbFile)) {
+    // Legacy bundles round-trip opaque pre-hardening bytes. Never use these
+    // as verified daily images or as automatic recovery candidates.
+    files['data/assistant.db'] = fs.readFileSync(dbFile).toString('base64');
+  } else skipped.push('data/assistant.db (not created yet)');
 
   // Business knowledge.
   for (const rel of ['config/owner.json', 'tenant.json', 'config/templates']) {
@@ -145,13 +161,19 @@ export function restoreArchive(bundle, { dir, keepExisting = true, now = new Dat
     }
     if (target === path.resolve(dir)) throw new Error(`Refusing to write to the tenant folder itself: ${rel}`);
 
+    const bytes = Buffer.from(b64, 'base64');
+    if (rel === 'data/assistant.db') {
+      const state = safetyState(target);
+      if (state.initializedAt || state.recovery) openImage(SQL, bytes, { floor: state.floor, tenant: state.tenant }).close();
+    }
     if (keepExisting && fs.existsSync(target)) {
       const bak = `${target}.before-restore-${now.toISOString().replace(/[:.]/g, '-')}`;
-      fs.copyFileSync(target, bak);
-      tightenFile(bak);
+      if (rel === 'data/assistant.db') publish(bak, fs.readFileSync(target));
+      else { fs.copyFileSync(target, bak); tightenFile(bak); }
       saved.push(path.relative(dir, bak));
     }
-    writePrivateFile(target, Buffer.from(b64, 'base64'));
+    if (rel === 'data/assistant.db') { privateDir(path.dirname(target)); publish(target, bytes); }
+    else writePrivateFile(target, bytes);
     restored.push(rel);
   }
   return { restored, saved };
