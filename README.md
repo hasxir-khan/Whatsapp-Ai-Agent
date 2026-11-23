@@ -2007,7 +2007,7 @@ Force one register with `bot.formality` if you prefer.
 
 ## Voice and video
 
-Two independent switches in the tenant's `owner.json` opt into the protected media paths. **Both default to `false`**: language selection, private replies and handoffs remain opt-in. Download ceilings, timeouts, voice delivery and local-only video extraction apply to **all** tenants. To enable both for a Pakistani shop, merge these fields into its profile:
+Two independent switches in the tenant's `owner.json` opt into the protected media paths. **Both default to `false`**: the private media reply, hand-off and scorecard paths remain opt-in; the voice language allowlist is always enforced. Download ceilings, timeouts, voice delivery and local-only video extraction apply to **all** tenants. To enable both for a Pakistani shop, merge these fields into its profile:
 
 ```json
 {
@@ -2024,9 +2024,13 @@ Two independent switches in the tenant's `owner.json` opt into the protected med
 }
 ```
 
-**Voice notes.** `business.languages` is an allowlist, not a prompt suggestion. With no usable language the assistant asks the owner rather than guessing. Conversation history wins over the words in the note; the acoustic label comes last. In a Pakistani business, Hindi/Urdu speech maps to Urdu if allowed. Punjabi, Saraiki, Pashto and Sindhi map to Urdu unless individually enabled; Arabic is never enabled by inference. Mixed English/Urdu uses the dominant words. A note under three seconds, repeated syllables, non-language noise or weak confidence cannot change the stored language. The customer may get one short clarification instead of an invented answer.
+**Voice notes.** `business.languages` is an allowlist, not a prompt suggestion. With no usable language the assistant asks the owner rather than guessing. A clear written message of **three or more words** in a supported language resets the preference. One voice note can choose the language for that reply, but cannot establish a new preference without supporting writing or a second consistent note. The acoustic label comes last: a clear English transcript isn’t Arabic because Whisper said `ar`. An unrecognised label is not a new language. In Pakistan, intelligible regional/Urdu mixes can be answered in Urdu; explicitly enabled regional languages take precedence over that mapping. Noise, very short speech and unsupported speech get a short request for text or supported speech, not a guessed answer.
 
 For Urdu text, the customer's recent **writing**, not the transcriber's choice of alphabet, sets the script. With voice only, `business.voice.textScript` selects `urdu` or `roman`. With `VOICE_REPLY_MODE=match_voice`, a mapped voice and ffmpeg, the customer gets a short text **and** an Opus voice note, capped at `TTS_MAX_SECONDS` (default 20). A Roman Urdu companion stays in Latin script; the Urdu voice receives Urdu script. The protected path uses `business.voice.voiceByLanguage` or the existing `bot.voice.voiceByLanguage`; a map entry may also specify provider voices, e.g. `"en": {"edge":"en-US-AriaNeural","groq":"troy"}`. Groq speech is limited to English/Arabic. An unavailable voice, failed synthesis or failed conversion leaves the text, not a voice in a different language. Edge is unofficial.
+
+**When voice output goes silent.** `npm run doctor -- media` reads the tenant’s TTS breaker. Three consecutive failed **reply attempts** (after provider fallback) suspend synthesis for ten minutes, send one owner alert and leave text replies running. Success resets the streak. To test actual provider access from the worker host, run `npm run voice:test` with the same tenant profile and environment. It checks each allowed language/configured provider pair with a synthetic phrase (unmapped voices and missing credentials fail before a request), reports `PASS` or `FAIL (reason)`, and exits nonzero on failure. It uses the network and may consume provider quota. No customer audio, text, session or DB writer is needed. A handshake failure alone is not proof of clock skew; check the system time, network and provider terms before changing voices.
+
+**Chat attachments.** Chat documents are limited to 4 MiB and PDFs to eight pages. Out-of-scope documents and photos are redirected to the configured business rather than summarized; `media_scope` records the kind and decision, not the attachment. The chat caps do not change deliberate owner knowledge imports.
 
 **Ingress safety (also with both features off).** Cloud and Baileys stream media up to the applicable byte limit; neither trusts a size declaration. `MEDIA_PROVIDER_TIMEOUT_MS` bounds downloads too (at most 30 seconds). Inbound speech needs local ffmpeg: the worker counts decoded mono samples, refuses audio longer than `MAX_AUDIO_SECONDS` (0–600, default 600), and sends only a metadata-free audio track to STT. Without ffmpeg it declines inbound voice/video rather than guessing a duration or uploading the source. Unmanaged outbound speech can still use a playable audio attachment.
 
@@ -2673,12 +2677,17 @@ second process on the same folder refuses to start and prints who holds it:
    Lock file: /srv/bot/sessions/session.lock
    • Is the bot already running?  pm2 list · systemctl status <service>
    • Stop the other one, then start this one.
-   • If it crashed and left the lock behind, delete the file above.
+   • Only if all workers are stopped and the lock is partial, delete the file above. Never delete credentials.
 ```
 
 A lock left by a crashed process (its PID is gone) is taken over
-automatically. `SESSION_LOCK=0` disables the check; `SESSION_LOCK_STALE_MINUTES`
-(default 15) is how long a lock is trusted before its owner is re-checked.
+automatically. A live PID is not evicted because a lock is old. `SESSION_LOCK=0` disables this protection and is not recommended. If a process died *while acquiring or reclaiming* the lock, it may fail closed: stop all workers using that folder before clearing a partial `session.lock` or stale `session.lock.reclaim`. Never delete login credentials to clear a process conflict. With the web server enabled, a worker that cannot bind its port exits **before connecting WhatsApp**, including in pairing mode.
+
+**Windows:** `npm start` normally shows more than one `node.exe`: a parent running `npm-cli.js start` is a launcher, not a second login. Run `npm run doctor -- session` for wrapper and app-entrypoint PIDs. Compare the worker PID in `sessions/session.lock` and the dashboard listener (`Get-NetTCPConnection -State Listen -LocalPort 3000 | Select-Object OwningProcess`). Two `src/index.js` / `scripts/start.js` processes are two app candidates; they could be different tenants. Check their session folders and ports locally before stopping either. Do not post process command lines or credentials. UTF-8 JSON profile/tenant files accept an optional BOM; malformed JSON stops loading and identifies the file, line and column without dumping the input.
+
+**Testing from staff numbers.** The owner in *Message yourself*, or a teammate in their own direct chat with the business, can send `.testmode 10` (1–120 minutes). Only that sender becomes a customer; ordinary messages bypass the owner/team shortcuts. `.testmode off`, expiry or a worker restart restores normal routing. This is real customer routing, **not a sandbox**: use fixture data and a disposable number/tenant for orders, opt-outs and other state-changing tests. The worker dashboard and `npm run doctor -- team` flag repeated staff numbers, shared names and customer contacts that are also staff.
+
+**Counting messages.** The worker dashboard distinguishes incoming customer messages, accepted outbound bubbles, manual replies, hand-off transitions and messages received during a pause. Acceptance is not delivery or a read receipt. Queued/held sends count only on a successful send; operator commands, reactions and echoed bot sends are not customer traffic. One batch can answer several incoming messages. Historical chat rows and logical-reply events are not a reconstruction of wire traffic. See [field-test evidence](docs/field-test-fixes.md).
 
 **What a lock file cannot do:** it sees processes on the same disk. It cannot
 see another container, another machine, or a rolling deploy where the old
@@ -4211,7 +4220,7 @@ These are pseudonyms, not anonymous records. Protect `platform.db` and its backu
 | Output tokens | Provider completion tokens or the recorded estimate. |
 | Estimated calls | Attempts whose usage is estimated or not supplied by the provider. Zero tokens may mean unreported. |
 | Provider errors | Recorded failed provider attempts, not necessarily failed customer conversations. |
-| Messages | Stored user, assistant and owner message rows in selected dates. |
+| Messages | Incoming customer messages, outgoing messages accepted by the transport (not read receipts), and manual WhatsApp replies. Before wire instrumentation the source is stored chat rows; those historical counts cannot be reconstructed. |
 | Monthly video entitlement | Plan maximum admitted videos per business month; worker day/month safety caps may be lower. Zero means no allowance. |
 | Videos admitted this month | Clips admitted after validation this business month, including provider failures. |
 | Videos processed | Clips with an observation or transcript, including owner reviews. |
@@ -4269,6 +4278,11 @@ These are pseudonyms, not anonymous records. Protect `platform.db` and its backu
 | Routed intents | Counts by the intent recorded by the tenant router; unrecognised labels become “other”. |
 | Repeated objections | Objection attempts by fixed category (price, trust, timing, comparison); only categories occurring more than once in range. |
 | Experiment results | A/B sends and replies, sample target per arm, and the existing experimentResult verdict. Fewer than the target in either arm = too early. |
+| Incoming skipped while paused | Messages for which the worker recorded skipped_handoff. These are not additional hand-offs or outbound replies. |
+| Messages by role | User = incoming customer, assistant = accepted outbound, owner = manual WhatsApp reply. Before traffic instrumentation these roles count stored rows only. |
+| Duplicate staff entries | Repeated normalized numbers, owner repeated in the roster, or names shared by multiple team numbers. Confirm identities before removing an entry. |
+| Staff also listed as customers | Distinct owner/team numbers with a customer contact record. |
+| Reasons for hand-off | Recorded hand-off events grouped by a fixed reason, not customer text. Historical entries without a reason are labelled, not inferred. |
 | Accuracy scorecard | Price mismatch, wrong language, forbidden text and cuts are guard detections; target zero. Blocked duplicates include superseded replies, not two messages sent. Handoffs, inbox owner replies and honesty disclosures count their recorded events. Owner edits/corrections are not instrumented. |
 | Reply review votes | Up/down vote rows in the selected range, separate from the current draft queue. |
 | Key state | Active slot’s last recorded health and last use. No key or fingerprint. |

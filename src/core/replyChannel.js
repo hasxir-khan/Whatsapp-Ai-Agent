@@ -1,3 +1,4 @@
+import { accepted } from '../services/traffic.js';
 // src/core/replyChannel.js
 // One customer message in, one reply out.
 //
@@ -81,20 +82,13 @@ export function createReplyChannel({
     }
     used = true;
     markAnswered(chat, batch);
-    // The harness (and `.debug`) counts logical replies from this event: one
-    // inbound message may produce one, however many bubbles it splits into.
-    try {
-      db.logEvent('reply_sent', chat || null, { label, batch: batch || null });
-    } catch {
-      /* ignore */
-    }
-    // A voice note or a human-paced reply needs the bubble splitter; a short
-    // deterministic line does not.
     const wantsHuman = opts.voice !== undefined || opts.incomingText !== undefined;
-    if (wantsHuman && typeof sendHuman === 'function') return sendHuman(transport, jid, text, opts);
-    if (typeof sendTyping === 'function') return sendTyping(transport, jid, text, opts);
-    if (typeof sendPlain === 'function') return sendPlain(text, opts);
-    return null;
+    const result = wantsHuman && sendHuman ? await sendHuman(transport, jid, text, opts)
+      : sendTyping ? await sendTyping(transport, jid, text, opts) : sendPlain ? await sendPlain(text, opts) : null;
+    if ((Array.isArray(result) ? result : [result]).some(accepted)) {
+      try { db.logEvent('reply_sent', chat || null, { label, batch: batch || null }); } catch { /* observational */ }
+    }
+    return result;
   };
 
   return {

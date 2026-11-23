@@ -282,7 +282,7 @@ function page(data) {
 
   <div class="grid">
     <div class="card"><h2>Conversations</h2><div class="k">${data.stats.contacts}</div><div class="small">contacts in memory</div></div>
-    <div class="card"><h2>Messages</h2><div class="k">${data.stats.messages}</div><div class="small">stored, searchable</div></div>
+    <div class="card"><h2>Customer messages · 7 days</h2><div class="k">${data.accuracy?.traffic?.since ? data.accuracy.traffic.inbound : '—'}</div><div class="small">incoming · ${data.accuracy?.traffic?.since ? data.accuracy.traffic.outbound : '—'} outgoing accepted<br>${data.stats.messages} stored chat rows (all time)</div></div>
     <div class="card"><h2>Leads</h2><div class="k">${data.stats.leads}</div><div class="small">${data.stats.pendingFollowUps} follow-ups queued</div></div>
     <div class="card"><h2>Bot</h2><div class="k" style="color:${data.botEnabled ? '#22c55e' : '#ef4444'}">${data.botEnabled ? 'ON' : 'OFF'}</div><div class="small">/ai on|off from WhatsApp</div></div>
   </div>

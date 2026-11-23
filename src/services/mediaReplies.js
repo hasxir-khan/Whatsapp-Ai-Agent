@@ -3,9 +3,18 @@
 // verify a translation, route to the owner instead of switching to English.
 import { fenceUntrusted } from '../core/injection.js';
 import { chat } from '../core/llm.js';
-import { matchesVoiceLanguage } from './voicePolicy.js';
+import { config } from '../config/env.js';
+import { languageInfo } from './language.js';
+import { allowedSpeech, matchesVoiceLanguage } from './voicePolicy.js';
 
 const copy = {
+  introduction: ['You’re chatting with this business’s AI assistant.'],
+  askOwner: [
+    'Would you like me to ask the owner?',
+    'کیا میں مالک سے پوچھوں؟',
+    'Kya main owner se poochun?',
+    'هل تريد أن أسأل المسؤول؟',
+  ],
   deferred: [
     'Could you resend that or describe it in a few words?',
     'کیا آپ وہ دوبارہ بھیج سکتے ہیں یا چند الفاظ میں بتا سکتے ہیں؟',
@@ -90,10 +99,32 @@ const copy = {
     'Aap video mein kya dikhana chahte hain?',
     'ما الذي تريدني أن أتحقق منه في المقطع؟',
   ],
-  holding: ['I’m checking the clip.', 'میں ویڈیو دیکھ رہا ہوں۔', 'Main video dekh raha hoon.', 'أراجع المقطع الآن.'],
+  holding: [
+    'I’m checking the clip.',
+    'میں ویڈیو دیکھ رہا ہوں۔',
+    'Main video dekh raha hoon.',
+    'أراجع المقطع الآن.',
+  ],
 };
 const local = ['en', 'ur', 'roman-ur', 'ar'];
 export function localMediaLine(key, code) {
+  if (key === 'retryDraft') return copy.clarify[local.indexOf(code)] || null;
+  if (key === 'clarify') {
+    const languages = allowedSpeech(config.owner.profile?.business);
+    const names = languages.map(
+      (c) => (code === 'ur' ? { en: 'انگریزی', ur: 'اردو' }[c] : null) || languageInfo(c).label,
+    );
+    const options = names.join({ ur: ' یا ', ar: ' أو ', 'roman-ur': ' ya ' }[code] || ' or ');
+    const lines = {
+      en: `Could you type that or say it again${options ? ' in ' + options : ''}?`,
+      ur: `کیا آپ لکھ کر یا ${options} میں دوبارہ بتا سکتے ہیں؟`,
+      'roman-ur': `Aap likh kar ya ${options} mein dobara bata sakte hain?`,
+      ar: `هل يمكنك الكتابة أو إعادة الكلام باللغة ${options}؟`,
+      hi: 'क्या आप लिखकर या अपनी भाषा में दोबारा बता सकते हैं?',
+      ps: 'کولای شئ خپله پوښتنه ولیکئ یا یې بیا ووایاست؟',
+    };
+    if (lines[code]) return lines[code];
+  }
   return copy[key]?.[local.indexOf(code)] || null;
 }
 export async function mediaLine(key, policy) {
@@ -106,7 +137,7 @@ export async function mediaLine(key, policy) {
       maxTokens: 95,
       temperature: 0,
       system: `Translate the following approved message into ${policy.label} only. No additions.`,
-      messages: [{ role: 'user', content: copy[key][0] }],
+      messages: [{ role: 'user', content: localMediaLine(key, 'en') }],
     });
     return r.text?.length <= 240 && matchesVoiceLanguage(r.text, policy) ? r.text.trim() : null;
   } catch {

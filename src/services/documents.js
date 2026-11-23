@@ -5,13 +5,19 @@
 import { config } from '../config/env.js';
 import { chatJson, chat, hasLLM } from '../core/llm.js';
 
-export async function extractText(buffer, { mimetype = '', fileName = '' } = {}) {
+export const CHAT_DOC_BYTES = 4 * 1024 * 1024;
+export const CHAT_PDF_PAGES = 8;
+export class DocumentLimit extends Error {}
+
+// Chat uploads are bounded independently of files deliberately imported by the owner.
+export async function extractText(buffer, { mimetype = '', fileName = '', chatUpload = false } = {}) {
   const name = String(fileName || '').toLowerCase();
   const mime = String(mimetype || '').toLowerCase();
 
+  if (chatUpload && buffer.length > CHAT_DOC_BYTES) throw new DocumentLimit('byte_limit');
   try {
     if (mime.includes('pdf') || name.endsWith('.pdf')) {
-      return cleanText(await pdfToText(buffer));
+      return cleanText(await pdfToText(buffer, chatUpload));
     }
 
     if (mime.includes('wordprocessingml') || mime.includes('msword') || name.endsWith('.docx')) {
@@ -26,7 +32,8 @@ export async function extractText(buffer, { mimetype = '', fileName = '' } = {})
 
     return null;
   } catch (err) {
-    console.error('Document parse error:', err.message);
+    if (err instanceof DocumentLimit) throw err;
+    console.error('Document parse error:', err.code === 'pdf_canvas_missing' ? 'PDF canvas unavailable' : 'unsupported or invalid file');
     return null;
   }
 }
@@ -40,7 +47,7 @@ export async function extractText(buffer, { mimetype = '', fileName = '' } = {})
  * reason to take the whole process down: reading a PDF is one feature, so the
  * failure is reported as a sentence the owner can act on.
  */
-async function pdfToText(buffer) {
+async function pdfToText(buffer, bounded) {
   let mod;
   try {
     mod = await import('pdf-parse');
@@ -58,7 +65,8 @@ async function pdfToText(buffer) {
   if (mod?.PDFParse) {
     const parser = new mod.PDFParse({ data: new Uint8Array(buffer) });
     try {
-      const result = await parser.getText();
+      if (bounded && (await parser.getInfo()).total > CHAT_PDF_PAGES) throw new DocumentLimit('page_limit');
+      const result = await parser.getText(bounded ? { first: CHAT_PDF_PAGES } : {});
       return result?.text || '';
     } finally {
       try {
@@ -69,6 +77,7 @@ async function pdfToText(buffer) {
     }
   }
 
+  if (bounded) throw new DocumentLimit('page_count_unavailable');
   const fn = mod?.default || mod;
   if (typeof fn === 'function') {
     const data = await fn(buffer);

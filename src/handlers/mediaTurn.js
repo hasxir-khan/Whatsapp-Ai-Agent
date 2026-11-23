@@ -1,4 +1,5 @@
-import { sendWithDisclosure } from '../services/firstReplyDisclosure.js';
+import { accepted } from '../services/traffic.js';
+import { sendWithDisclosure, bindVoiceNotice } from '../services/firstReplyDisclosure.js';
 // Turn-level policy only. Keep private observations out of the ordinary
 // memory/intake/tool pipelines: an unconfirmed video must never become a
 // price, proof of payment, identity, or a long-lived chat fact.
@@ -6,7 +7,7 @@ import { config } from '../config/env.js';
 import * as db from '../utils/db.js';
 import { transcribe } from '../services/transcription.js';
 import { inspectClip, clipHandoff, summarizeClip } from '../services/video.js';
-import { allowedSpeech, chooseVoiceLanguage, matchesVoiceLanguage } from '../services/voicePolicy.js';
+import { allowedSpeech, chooseVoiceLanguage, matchesVoiceLanguage, noteVoiceVote } from '../services/voicePolicy.js';
 import { clipConfirmation, visibleDetail } from '../services/documents.js';
 import { detectOptIn, detectOptOut, recordOptIn, recordOptOut } from '../services/growth.js';
 import { isDeletionRequest, requestDeletion, privacyEnabled } from '../services/privacy.js';
@@ -14,16 +15,15 @@ import { cancelFor as cancelDrafts } from '../services/followUpAgent.js';
 import { mediaLine, localMediaLine, mediaSpeechText } from '../services/mediaReplies.js';
 import { countMedia, providerGate } from '../services/mediaLimits.js';
 import { business, featureOn } from '../services/profile.js';
-import { privateMedia, queueReviewPointer, queueQuotaNotice } from '../services/ephemeralMedia.js';
+import { privateMedia, queueReviewPointer, queueQuotaNotice, queueTtsNotice } from '../services/ephemeralMedia.js';
 import { notifyMediaQuota } from '../services/health.js';
 import { clipNeedsPaymentReview } from '../services/paymentReview.js';
 import { getState, isIntakeActive } from '../core/projectIntake.js';
 import { detectInjection, fenceUntrusted } from '../core/injection.js';
-import { hasFfmpeg } from '../services/ffmpeg.js';
-import { buildVoiceNote, shouldSpeak, speechTextFor, configuredVoice } from '../services/tts.js';
+import { buildVoiceNote, shouldSpeak, speechTextFor } from '../services/tts.js';
 import { getDossier } from '../services/memory.js';
 import { generateReply, needsOwner } from '../core/brain.js';
-import { guardReply } from '../core/replyGuard.js';
+import { guardReply, unsupportedPromise } from '../core/replyGuard.js';
 import { trimReply } from '../core/brevity.js';
 import { startMediaHolding, replyTiming } from '../core/timing.js';
 import { ownerIsActive } from '../core/humanTouch.js';
@@ -84,6 +84,7 @@ export async function mediaIngressGuard({ sock, jid, number, contact, incoming, 
   await privateMedia(async () => {
     const policy = chooseVoiceLanguage({ number, contact, written });
     await applyControl(key, number, policy, sock, noteSent);
+    bindVoiceNotice(number, policy);
     const text = await mediaLine(key, policy);
     if (text) await tell(sock, jid, { text }, noteSent);
   });
@@ -103,6 +104,7 @@ export function resumeDeferredMedia({ sock, jid, number, contact, noteSent }) {
     )
       return;
     const policy = chooseVoiceLanguage({ number, contact });
+    bindVoiceNotice(number, policy);
     const text = await mediaLine('deferred', policy);
     if (text) await tell(sock, jid, { text }, noteSent);
   });
@@ -177,7 +179,7 @@ export async function handleMediaTurn({ sock, jid, number, items, contact, ctx, 
             const sent = await queueQuotaNotice(sock, config.owner.jid, next.outcome);
             noteSent([sent?.key?.id]);
           });
-        } else if (isVoice(msg) && featureOn('voiceLanguagePolicy')) {
+        } else if (isVoice(msg)) {
           voiceIn = true;
           if (msg.seconds > config.stt.maxSeconds) continue;
           try {
@@ -197,7 +199,9 @@ export async function handleMediaTurn({ sock, jid, number, items, contact, ctx, 
       }
       speech ||= clip?.speech;
       policy = decide(speech || {});
+      bindVoiceNotice(number, policy);
       ctx.lang = policy.code;
+      if (voiceIn) noteVoiceVote(number, policy.decision === 'written' ? null : policy.vote);
       db.logEvent('media_language', null, {
         reply: policy.language || 'unknown',
         script: policy.code,
@@ -266,7 +270,8 @@ export async function handleMediaTurn({ sock, jid, number, items, contact, ctx, 
         });
         if (result?.stale) return;
         const candidate = trimReply(result?.text || '', { maxSentences: 2, lang: policy.code }).text;
-        if (
+        if (unsupportedPromise(candidate)) lineKey = 'askOwner';
+        else if (
           result?.provider !== 'error' &&
           result?.provider !== 'none' &&
           candidate.length <= 320 &&
@@ -275,7 +280,7 @@ export async function handleMediaTurn({ sock, jid, number, items, contact, ctx, 
           guardReply({ text: candidate, chat: number }).ok
         )
           draft = candidate;
-        else lineKey = 'clarify';
+        else lineKey = 'retryDraft';
       }
       const line = draft || (await mediaLine(lineKey, policy));
       const evidence = clip && !handoff ? visibleDetail(clip.summary, policy.code) : '';
@@ -288,9 +293,7 @@ export async function handleMediaTurn({ sock, jid, number, items, contact, ctx, 
       let voice = null;
       if (
         voiceIn &&
-        hasFfmpeg() &&
-        shouldSpeak({ mode, clientSentVoice: true }) &&
-        config.tts.providers.some((p) => configuredVoice(p, policy.language))
+        shouldSpeak({ mode, clientSentVoice: true })
       ) {
         const spoken = await mediaSpeechText(speechTextFor(reply), lineKey, policy);
         if (spoken)
@@ -298,6 +301,7 @@ export async function handleMediaTurn({ sock, jid, number, items, contact, ctx, 
             policy,
             langInfo: policy,
             gate,
+            notify: (_line, reason) => queueTtsNotice(sock, config.owner.jid, reason),
             providers: adapters.tts,
           }).catch(() => null);
       }
@@ -311,7 +315,7 @@ export async function handleMediaTurn({ sock, jid, number, items, contact, ctx, 
         shouldSend: permitted,
       });
       noteSent((Array.isArray(sent) ? sent : [sent]).map((m) => m?.key?.id));
-      if (!sent || (Array.isArray(sent) && !sent.length)) return;
+      if (!(Array.isArray(sent) ? sent : [sent]).some(accepted)) return;
       if (policy.mayUpdate) db.upsertContact(number, { language: policy.code, locale: policy.locale });
       if (voiceIn) {
         countMedia('voice');
@@ -325,6 +329,7 @@ export async function handleMediaTurn({ sock, jid, number, items, contact, ctx, 
       // A failed acknowledgment must not release a regulated/complaint chat
       // back to automation. Do not shorten an existing manual takeover.
       if (handoff) {
+        db.logEvent('handoff', number, { reason: 'media_review' });
         const until = Date.now() + config.behavior.handoffMinutes * 60000;
         if (!(Date.parse(db.getContact(number)?.bot_paused_until) >= until))
           db.setContactPaused(number, new Date(until).toISOString());

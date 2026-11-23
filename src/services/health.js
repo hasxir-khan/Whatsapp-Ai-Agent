@@ -426,7 +426,7 @@ function ownerJid() {
   return config.owner.jid || `${config.owner.number}@s.whatsapp.net`;
 }
 
-async function sendOwner(text) {
+export async function sendOwner(text) {
   // The transport may be the broken thing. Try, and never throw.
   // `transport.sendMessage` is the transport-agnostic door (Baileys forwards to
   // the socket, Cloud posts to the Graph API), so this path works on both.

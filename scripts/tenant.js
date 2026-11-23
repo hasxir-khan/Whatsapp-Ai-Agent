@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { readConfigJson } from '../src/config/json.js';
 // scripts/tenant.js
 // Multi-user manager. Every user of this bot gets an isolated folder:
 //
@@ -77,13 +78,7 @@ function tenantDir(slug) {
 }
 
 function readTenant(slug) {
-  const file = path.join(tenantDir(slug), 'tenant.json');
-  if (!fs.existsSync(file)) return null;
-  try {
-    return JSON.parse(fs.readFileSync(file, 'utf8'));
-  } catch {
-    return null;
-  }
+  return readConfigJson(path.join(tenantDir(slug), 'tenant.json'), { optional: true });
 }
 
 function allTenants() {
@@ -594,12 +589,7 @@ async function cmdAgents(slug, flags) {
     die(`No profile yet at ${file}. Run: node scripts/tenant.js setup ${slug}`);
   }
 
-  let profile;
-  try {
-    profile = JSON.parse(fs.readFileSync(file, 'utf8'));
-  } catch {
-    die(`${file} is not valid JSON — fix it first.`);
-  }
+  const profile = readConfigJson(file);
 
   const type = String(flags.type || tenant.template || profile.business?.type || '').toLowerCase();
   const candidates = templateAgents(type);

@@ -54,6 +54,7 @@ const HELP = `*Bot commands*
 .lead 92300… – full dossier on one client
 .pause 92300… [min] – bot goes quiet in that chat
 .resume 92300… – give the chat back to the bot
+.testmode 10 / .testmode off – test as a customer in your own chat
 .block / .unblock 92300…
 .reset 92300… – clear project intake for a chat
 .quote 92300… – rebuild + send a quote
@@ -977,13 +978,13 @@ export async function handleOwnerCommand(sock, chatJid, text, from = config.owne
     case 'report': {
       if (['week', 'weekly', '7d'].includes(String(args[0] || '').toLowerCase())) {
         const { weeklyReportText } = await import('../services/analystAgent.js');
-        const base = await weeklyReportText(new Date());
+        const base = await weeklyReportText(nowDate);
         if (!strategistOn()) return { handled: true, reply: base };
         // Part 3: the strategist review is appended, never merged into the
         // analyst's text, so the analyst report is unchanged for every install
         // that leaves the flag off.
         const { weeklyStrategyAddendum } = await import('../services/strategist.js');
-        const addendum = await weeklyStrategyAddendum(new Date());
+        const addendum = await weeklyStrategyAddendum(nowDate);
         return { handled: true, reply: `${base}\n\n${addendum}` };
       }
       return { handled: true, reply: buildReport() };

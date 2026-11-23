@@ -6,10 +6,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { tenantBudget, tenantSlug } from '../core/llm.js';
 import { config } from '../config/env.js';
-import { get, all, run } from '../utils/db.js';
+import { get, all, run, getSetting } from '../utils/db.js';
 import { parseHours } from './hours.js';
 import { business } from './profile.js';
-import { questionType } from './reportArchive.js';
+import { questionType, wireRoles } from './reportArchive.js';
+import { identityIssues } from './traffic.js';
 import { accuracyReport } from './accuracy.js';
 import { impactRelation, impactConfig, impactFollowThrough } from './impact.js';
 import { leadActionCode } from './leads.js';
@@ -117,13 +118,16 @@ export function tenantDay(
     cleanPerson({ ...r, who: mask(r.who), source: source(r.who) }),
   );
   for (const p of people) if (p.first_at) add('source', hour(p.first_at), p.source, 'inbound');
+  const wireSince = getSetting('traffic_since');
   for (const r of all(
     `SELECT role,created_at,CASE WHEN role='user' AND (instr(content,'?') OR instr(content,'؟')) THEN substr(content,1,240) END question FROM messages WHERE ${span}`,
     p,
   )) {
-    if (['user', 'owner', 'assistant'].includes(r.role)) add('messages', hour(r.created_at), r.role);
+    if ((!wireSince || r.created_at < wireSince) && ['user', 'owner', 'assistant'].includes(r.role)) add('messages', hour(r.created_at), r.role);
     if (r.question) add('question', hour(r.created_at), questionType(r.question));
   }
+  for (const r of all(`SELECT type,created_at FROM events WHERE type IN ('traffic_in','traffic_out','traffic_owner') AND ${span}`, p))
+    add('messages', hour(r.created_at), wireRoles[r.type]);
   for (const r of all(`SELECT created_at,detail FROM events WHERE type='rag_miss' AND ${span}`, p))
     add('unanswered', hour(r.created_at), questionType(r.detail));
   for (const r of all(`SELECT kind,created_at FROM objection_attempts WHERE ${span}`, p))
@@ -150,7 +154,10 @@ export function tenantDay(
   for (const r of activity.values()) item('activity', r);
   for (const [key, n] of Object.entries(impactFollowThrough(from, to))) add('impact', -1, key, '', n);
   for (const r of funnel({ from, to })) if (r.key !== 'conversations') add('funnel', -1, r.key, '', r.value);
-  for (const r of accuracyReport({ from, to, trend: false, now }).metrics)
+  const accuracy = accuracyReport({ from, to, trend: false, now });
+  if (accuracy.traffic.paused) add('pausedIncoming', -1, '', '', accuracy.traffic.paused);
+  for (const [reason,n] of Object.entries(accuracy.handoffReasons)) add('handoffReason', -1, reason, '', n);
+  for (const r of accuracy.metrics)
     if (r.status !== 'not_instrumented') add('accuracy', -1, r.key, '', r.count);
   for (const r of all(
     `SELECT chat,total,created_at FROM orders WHERE ${span} AND status IN ('paid','delivered','completed')`,
@@ -255,7 +262,7 @@ export function tenantDay(
   for (const r of all(`SELECT created_at,detail FROM events WHERE type='report_voice_seconds' AND ${span}`, p))
     add('voice', hour(r.created_at), '', '', 1, json(r.detail).seconds);
   for (const e of all(
-    "SELECT at,metric,a,n,value FROM report_signals WHERE at>=? AND at<? AND metric IN ('voice','unanswered')",
+    "SELECT at,metric,a,n,value FROM report_signals WHERE at>=? AND at<? AND metric IN ('voice','unanswered','messages')",
     p,
   ))
     add(e.metric, hour(e.at), e.a, '', e.n, e.value);
@@ -265,6 +272,7 @@ export function tenantDay(
   if (currentDay) {
     for (const g of listGoals({ status: 'active' }))
       item('goals', { ...goalProgress(g, { now }), at: g.created_at });
+    const { duplicateStaff, staffCustomers } = identityIssues();
     current = cleanCurrent({
       currency: business()?.currency || 'PKR',
       minutesPerChat: impactConfig().minutesPerConversation,
@@ -274,7 +282,7 @@ export function tenantDay(
       hoursKnown: parseHours(business()?.hours || '').known,
       drafts: listDrafts().length,
       health: {
-        ...counters(),
+        ...counters(), duplicateStaff, staffCustomers,
         lastMessage: get('SELECT MAX(created_at) at FROM messages').at,
         incidents: get("SELECT COUNT(*) n FROM incidents WHERE status='open'").n,
       },

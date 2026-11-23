@@ -1,3 +1,4 @@
+import { noteAccepted } from '../services/traffic.js';
 // src/transport/cloud.js
 // WhatsApp Cloud API (Meta's official endpoint), behind the same interface.
 //
@@ -559,7 +560,9 @@ export class CloudTransport extends Transport {
 
     const id = data?.messages?.[0]?.id || null;
     if (id) db.cloudTrack({ waId: id, tenant: this.slug, number, kind });
-    return { key: { id }, id, to: number, transport: 'cloud', kind };
+    const sent = { key: { id }, id, to: number, transport: 'cloud', kind };
+    noteAccepted(number + '@s.whatsapp.net', kind, sent);
+    return sent;
   }
 
   /** Media upload: POST /{phone-id}/media (multipart), returns {id}. */

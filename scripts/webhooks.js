@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { readConfigJson } from '../src/config/json.js';
 // scripts/webhooks.js
 // One public URL for every cloud tenant.
 //
@@ -48,14 +49,10 @@ function cloudTenants() {
       const dir = path.join(TENANTS, slug);
       const manifest = path.join(dir, 'tenant.json');
       if (!fs.existsSync(manifest)) return null;
-      try {
-        const t = JSON.parse(fs.readFileSync(manifest, 'utf8'));
-        const env = readEnv(path.join(dir, '.env'));
-        const cloud = (env.TRANSPORT || t.transport || '').toLowerCase() === 'cloud';
-        return { slug: t.slug || slug, name: t.name, port: t.port || Number(env.PORT) || 3000, cloud, enabled: t.enabled !== false };
-      } catch {
-        return null;
-      }
+      const t = readConfigJson(manifest);
+      const env = readEnv(path.join(dir, '.env'));
+      const cloud = (env.TRANSPORT || t.transport || '').toLowerCase() === 'cloud';
+      return { slug: t.slug || slug, name: t.name, port: t.port || Number(env.PORT) || 3000, cloud, enabled: t.enabled !== false };
     })
     .filter((t) => t && t.enabled && t.cloud)
     .filter((t) => !only || t.slug === only);

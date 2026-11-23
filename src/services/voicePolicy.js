@@ -12,7 +12,7 @@ export function allowedSpeech(business) {
       (Array.isArray(business?.languages) ? business.languages : [])
         .map(languageCode)
         .map(spoken)
-        .filter((c) => c !== 'unknown')
+        .filter((c) => c !== 'unknown'),
     ),
   ];
 }
@@ -34,8 +34,8 @@ export function transcriptQuality(text, { confidence = null } = {}) {
       words.length / 3,
       density / 0.72,
       repetition || noisy || /(.)\1{5,}/u.test(clean) ? 0.18 : 1,
-      confidence != null && Number.isFinite(+confidence) ? +confidence : 1
-    )
+      confidence != null && Number.isFinite(+confidence) ? +confidence : 1,
+    ),
   );
   return { score: +score.toFixed(2), low: score < 0.55 };
 }
@@ -49,17 +49,33 @@ export function speechSignal(text = '') {
       .match(/[\p{L}\p{M}]+/gu) || [];
   const count = (re) => words.filter((w) => re.test(w)).length;
   const en = count(
-    /^(?:i|we|my|our|the|this|that|am|is|are|you|have|please|can|need|for|want|do|and|to|with|how|could|would|when|what|will|it|your|where)$/
+    /^(?:i|we|my|our|the|this|that|am|is|are|you|have|please|can|need|for|want|do|and|to|with|how|could|would|when|what|will|it|your|where)$/,
   );
   const ur = count(
-    /^(?:mujhe|aap|hai|hain|kya|chahiye|ka|ki|ke|kar|kab|nahi|bata|batao|mera|meri|hum|tak|yeh|ye|liye|ہمارا|میں|کو|کیا|ہے|کی|کا|آپ|یہ|چاہیے|مجھے|ہیں|کے)$/
+    /^(?:mujhe|aap|hai|hain|kya|chahiye|ka|ki|ke|kar|kab|nahi|bata|batao|mera|meri|hum|tak|yeh|ye|liye|ہمارا|میں|کو|کیا|ہے|کی|کا|آپ|یہ|چاہیے|مجھے|ہیں|کے)$/,
   );
   if (en >= 3 && en > ur * 1.4) return { code: 'en', confidence: 0.9 };
   if (/(?:میڈی|تساں|میڈا)|\b(?:meku|meda|mekoon)\b/iu.test(text)) return { code: 'skr', confidence: 0.8 };
   if (/(?:مینوں|تسی|ورتوں)|\b(?:mainu|menu|tusi|tussi|tuhanu|chahida|chahidi)\b/iu.test(text))
     return { code: 'pa', confidence: 0.8 };
-  if (ur >= 2 && ur >= en) return { code: /\p{Script=Arabic}/u.test(text) ? 'ur' : 'roman-ur', confidence: 0.9 };
+  if (ur >= 2 && ur >= en)
+    return { code: /\p{Script=Arabic}/u.test(text) ? 'ur' : 'roman-ur', confidence: 0.9 };
   return detectLanguage(text);
+}
+
+// A tentative vote contains only a normalized language, never audio or words.
+// Forgetting it on restart is conservative: the next note needs corroboration again.
+const pending = new Map();
+export function noteVoiceVote(number, language, now = Date.now()) {
+  pending.delete(number);
+  if (language) pending.set(number, { language, until: now + 72 * 3600000 });
+  if (pending.size > 800) pending.delete(pending.keys().next().value);
+}
+export function writtenLanguage(text, business = config.owner.profile?.business) {
+  if ((String(text || '').match(/[\p{L}\p{M}]+/gu) || []).length < 3) return null;
+  const signal = speechSignal(text);
+  if (signal.detectedBy === 'fallback' || !allowedSpeech(business).includes(spoken(signal.code))) return null;
+  return languageInfo(signal.code, signal.script, signal.confidence, 'written');
 }
 
 export function chooseVoiceLanguage({
@@ -80,32 +96,41 @@ export function chooseVoiceLanguage({
     (!business.country &&
       /pakistan|karachi/i.test(
         business.timezone ||
-          [config.owner.profile?.owner?.timezone, config.owner.profile?.owner?.location, config.timezone].join(' ')
+          [config.owner.profile?.owner?.timezone, config.owner.profile?.owner?.location, config.timezone].join(
+            ' ',
+          ),
       ));
   function permit(raw) {
     let c = spoken(languageCode(raw));
-    if (pk && (c === 'hi' || (regional.has(c) && !allowed.includes(c)))) c = 'ur';
+    if (pk && !allowed.includes(c) && (c === 'hi' || regional.has(c))) c = 'ur';
     return allowed.includes(c) ? c : null;
   }
-  const past = history ?? (number ? dominantLanguage(number) : {});
-  const sticky = (past.sample && past.confidence >= 0.7 && permit(past.code)) || permit(contact?.language);
+  const past = history ?? (number ? dominantLanguage(number, { writtenOnly: true }) : {});
+  const sticky = permit(contact?.language) || (past.sample && past.confidence >= 0.7 && permit(past.code));
   const quality = transcriptQuality(text, { confidence });
   const short = !(seconds >= 3);
   const signal = speechSignal(text),
     audio = languageCode(detector);
   const words = signal.confidence >= 0.4 && signal.detectedBy !== 'fallback' ? permit(signal.code) : null;
-  const typedSignal = written.trim() && speechSignal(written);
-  const typed =
-    typedSignal && typedSignal.detectedBy !== 'fallback' && typedSignal.confidence >= 0.4
-      ? permit(typedSignal.code)
-      : null;
+  const typed = spoken(writtenLanguage(written, business)?.code);
+  // A PK mapping picks a permissible reply language, not proof the input was
+  // understood. Keep intelligible Urdu/Punjabi code-switches, but don't guess
+  // from Pashto, Devanagari, an unknown detector or an unsupported transcript.
+  const mixedUrdu =
+    words === 'ur' &&
+    signal.code === 'pa' &&
+    /[\u0600-\u06ff]/u.test(text) &&
+    /(?:کیا|مجھے|ہے|کے|مل|چاہیے)/u.test(text);
+  const evidence = words && (allowed.includes(spoken(signal.code)) || mixedUrdu) ? words : null;
+  const previous = pending.get(number);
+  const confirmed = evidence && previous?.language === evidence && previous.until > Date.now();
   let decision, language;
-  if (sticky) {
-    language = sticky;
-    decision = 'history';
-  } else if (typed) {
+  if (typed) {
     language = typed;
     decision = 'written';
+  } else if (sticky && !confirmed) {
+    language = sticky;
+    decision = 'history';
   } else if (!short && !quality.low && words) {
     language = words;
     decision = 'transcript';
@@ -113,13 +138,17 @@ export function chooseVoiceLanguage({
     language = permit(audio);
     decision = 'audio';
   } else {
-    language = (quality.low || short ? words || permit(audio) : null) || allowed[0];
+    language = allowed[0];
     decision = short ? 'short' : quality.low ? 'unclear' : 'allowlist';
   }
-  const clarify = !typed && (short || quality.low || decision === 'allowlist');
+  const clarify = !typed && (short || quality.low || !evidence);
+  if (clarify && sticky) language = sticky;
   const preference = style ?? writtenUrduStyle(number, written);
   const roman = /^(roman(?:[-_ ]?ur(?:du)?)?|latin|ur-latn)$/i.test(business.voice?.textScript || '');
-  const code = language === 'ur' ? preference || (roman ? 'roman-ur' : 'ur') : language;
+  const code =
+    language === 'ur'
+      ? preference || (contact?.language === 'roman-ur' || roman ? 'roman-ur' : 'ur')
+      : language;
   return {
     ...languageInfo(code || 'unknown', code === 'ur' ? 'arabic' : 'latin', quality.score, 'policy'),
     language: language || null,
@@ -129,7 +158,8 @@ export function chooseVoiceLanguage({
     quality: quality.score,
     clarify,
     established: !!sticky,
-    mayUpdate: !!language && !short && !quality.low && !clarify,
+    vote: !short && !quality.low && !clarify ? evidence : null,
+    mayUpdate: !!typed || (!clarify && !!evidence && (confirmed || evidence === sticky)),
   };
 }
 

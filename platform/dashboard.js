@@ -70,6 +70,7 @@ export function dashboard(slug, name, q = new URLSearchParams(), { owner = false
     expected: 1 + (Date.parse(b.last) - Date.parse(b.first)) / DAY_MS,
     currency: current?.currency || null,
   };
+  if (current?.health?.duplicateStaff || current?.health?.staffCustomers) meta.staffConflict = true;
   if (current?.budget) meta.callBudgetUnlimited = current.budget.cap === 0;
   const metrics = {},
     tables = {};
@@ -207,6 +208,7 @@ export function dashboard(slug, name, q = new URLSearchParams(), { owner = false
   }
   if (name === 'usage') {
     for (const [k, v] of Object.entries(meter(usageAgg, p))) metrics[k] = v || 0;
+    facts('messageRoles', 'messages');
     metrics.messages = scalar(`SELECT SUM(n) n FROM r_facts WHERE metric='messages' AND hour=-1 AND ${span}`, p);
     const seconds = (args) =>
       scalar(`SELECT SUM(value) n FROM r_facts WHERE metric='voice' AND hour=-1 AND ${span}`, args);
@@ -288,6 +290,8 @@ export function dashboard(slug, name, q = new URLSearchParams(), { owner = false
       `SELECT a category,SUM(n) count FROM r_facts WHERE metric='objection' AND hour=-1 AND ${span} GROUP BY a HAVING SUM(n)>1 ORDER BY count DESC,a`,
     );
     facts('accuracy', 'accuracy');
+    facts('handoffReasons', 'handoffReason');
+    metrics.pausedIncoming = coverage ? nFact('pausedIncoming','') : null;
     cards('experiments');
     metrics.reviewDrafts = current?.drafts ?? null;
   }

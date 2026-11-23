@@ -1,7 +1,7 @@
 // The tenant event log has a shorter (30-day) lifetime than some report plans.
 // Before its existing purge, retain only sufficient counters, NEVER extend the
 // life of a rag_miss question, receipt, note or model output for reporting.
-import { alias, cleanCard } from './reportContract.js';
+import { alias, cleanCard, code } from './reportContract.js';
 const parsed = (s) => {
   try {
     return JSON.parse(s) || {};
@@ -56,6 +56,7 @@ const signals = {
   duplicate_reply_blocked: 'doubleRepliesBlocked',
   reply_superseded: 'doubleRepliesBlocked',
   handoff: 'handoffs',
+  urgent_handoff: 'handoffs',
   closer_handoff: 'handoffs',
   complaint_handoff: 'handoffs',
   closer_discount_handoff: 'handoffs',
@@ -64,6 +65,13 @@ const signals = {
   reply_cut_detected: 'midSentenceCuts',
   reply_clipped_to_sentence: 'midSentenceCuts',
 };
+// This module also runs during SQLite expiry, so keep these labels free of worker/DB imports.
+export const wireRoles = Object.freeze({ traffic_in: 'user', traffic_out: 'assistant', traffic_owner: 'owner' });
+export function handoffReason(event) {
+  const reason = code('handoffReason', parsed(event.detail).reason);
+  if (reason !== 'other') return reason;
+  return ({ complaint_handoff: 'complaint', closer_handoff: 'sales', closer_discount_handoff: 'discount', urgent_handoff: 'urgent' })[event.type] || 'reason_not_recorded';
+}
 export function archiveBeforePurge(db, rows, retainedFrom, deleteBefore) {
   const secret = process.env.PLATFORM_TENANT_TOKEN;
   db.run('SAVEPOINT report_expiry');
@@ -77,6 +85,7 @@ export function archiveBeforePurge(db, rows, retainedFrom, deleteBefore) {
       let metric = 'accuracy',
         a = Object.hasOwn(signals, e.type) ? signals[e.type] : undefined,
         value = 0;
+      if (a === 'handoffs') db.run(`INSERT INTO report_signals VALUES(?,'handoffReason',?,1,0) ON CONFLICT DO UPDATE SET n=n+1`, [e.created_at.slice(0,16)+':00.000Z',handoffReason(e)]);
       if (e.type === 'reply_guard_rejected')
         a = {
           price: 'priceMismatch',
@@ -84,6 +93,13 @@ export function archiveBeforePurge(db, rows, retainedFrom, deleteBefore) {
           cut: 'midSentenceCuts',
           forbidden: 'forbiddenText',
         }[guardBucket(e.detail)];
+      if (Object.hasOwn(wireRoles, e.type)) {
+        metric = 'messages';
+        a = wireRoles[e.type];
+      } else if (e.type === 'skipped_handoff') {
+        metric = 'pausedIncoming';
+        a = '';
+      }
       if (e.type === 'rag_miss') {
         metric = 'unanswered';
         a = questionType(e.detail);

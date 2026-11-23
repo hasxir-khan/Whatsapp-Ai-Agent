@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { readConfigJson } from '../src/config/json.js';
 // scripts/run-all.js
 // Runs every tenant (every user of this bot) side by side, each in its own
 // process with its own keys, WhatsApp session, database and dashboard port.
@@ -32,12 +33,8 @@ function tenants() {
     .readdirSync(TENANTS)
     .filter((d) => fs.existsSync(path.join(TENANTS, d, 'tenant.json')))
     .map((d) => {
-      try {
-        const meta = JSON.parse(fs.readFileSync(path.join(TENANTS, d, 'tenant.json'), 'utf8'));
-        return platformManaged(path.join(TENANTS, d), meta) ? null : meta;
-      } catch {
-        return null;
-      }
+      const meta = readConfigJson(path.join(TENANTS, d, 'tenant.json'));
+      return platformManaged(path.join(TENANTS, d), meta) ? null : meta;
     })
     .filter((t) => t && t.enabled !== false && !t.platformManaged)
     .filter((t) => !only || t.slug === only);

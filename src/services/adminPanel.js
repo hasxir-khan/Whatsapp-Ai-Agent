@@ -1,3 +1,4 @@
+import { readConfigJson } from '../config/json.js';
 // src/services/adminPanel.js
 // Phase 4 Part 3 — a control panel for every tenant, and the rules that keep it
 // from being the most dangerous page on the box.
@@ -282,11 +283,7 @@ export function tenantDir(slug) {
 }
 
 function readTenantJson(slug) {
-  try {
-    return JSON.parse(fs.readFileSync(path.join(tenantDir(slug), 'tenant.json'), 'utf8'));
-  } catch {
-    return null;
-  }
+  return readConfigJson(path.join(tenantDir(slug), 'tenant.json'), { optional: true });
 }
 
 export function readTenantEnv(slug) {
@@ -456,7 +453,7 @@ export function deleteTenantFromPanel(slug, confirm) {
 export function readTenantProfile(slug) {
   const file = path.join(tenantDir(slug), 'config', 'owner.json');
   if (!fs.existsSync(file)) throw new Error('not_found');
-  return JSON.parse(fs.readFileSync(file, 'utf8'));
+  return readConfigJson(file);
 }
 
 export function validateTenantProfile(slug, profile) {

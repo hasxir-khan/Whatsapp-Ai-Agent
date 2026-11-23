@@ -52,7 +52,7 @@ mockTransport();
 
 const OWNER = config.owner.number;
 const ownerJid = `${OWNER}@s.whatsapp.net`;
-const run = (text) => handleOwnerCommand({}, ownerJid, text, OWNER);
+const run = (text, now) => handleOwnerCommand({}, ownerJid, text, OWNER, { now });
 
 const NOW = new Date('2026-11-17T10:00:00Z');
 const at = (minutesAgo) => new Date(NOW.getTime() - minutesAgo * 60000).toISOString();
@@ -142,12 +142,12 @@ test('the growth dashboard gains the impact block only when the brain is on', as
 test('the weekly report keeps its old text when the brain is off', async () => {
   writeProfile({ features: { businessBrain: false, growthApproval: true } });
   reloadProfile();
-  const off = await run('.report week');
+  const off = await run('.report week', NOW);
   assert.doesNotMatch(off.reply, /Business brain/);
 
   writeProfile({ features: { businessBrain: true, growthApproval: true } });
   reloadProfile();
-  const on = await run('.report week');
+  const on = await run('.report week', NOW);
   assert.match(on.reply, /Business brain/);
   assert.match(on.reply, /\.strategy/);
 });
@@ -180,19 +180,19 @@ test('a lead dossier gains one suggestion, and only with the brain on', async ()
 
 test('.strategy ranks at most five actions and .do prepares a draft without sending', async () => {
   seedWeek();
-  const strategy = await run('.strategy');
+  const strategy = await run('.strategy', NOW);
   assert.match(strategy.reply, /Weekly strategy/);
   assert.match(strategy.reply, /Do these next/);
   assert.match(strategy.reply, /\.do 1/);
 
   const sock = fakeSock();
   const before = db.get('SELECT COUNT(*) AS n FROM messages')?.n;
-  const prepared = await run('.do 1');
+  const prepared = await run('.do 1', NOW);
   assert.match(prepared.reply, /draft|preview|FAQ/i);
   assert.equal(db.get('SELECT COUNT(*) AS n FROM messages')?.n, before, 'nothing was sent to a customer');
   assert.equal(sock.sent.length, 0);
 
-  const why = await run('.why 1');
+  const why = await run('.why 1', NOW);
   assert.match(why.reply, /Why 1/);
   assert.match(why.reply, /estimate/i);
 });

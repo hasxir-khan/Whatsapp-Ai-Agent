@@ -1,3 +1,6 @@
+import { queueTtsNotice } from '../services/ephemeralMedia.js';
+import { staff, testActive, testCommand } from '../services/customerTest.js';
+import { traffic, ownEcho, asTestCustomer, seenSendId, noteSent } from '../services/traffic.js';
 // src/handlers/messageHandler.js
 // The router. One incoming WhatsApp message enters here; everything the
 // assistant can do (listen, see, read, remember, quote, speak) is stitched
@@ -15,7 +18,7 @@ import { normalizeBaileys } from '../transport/baileys.js';
 import { normalizeIncoming } from '../transport/base.js';
 import * as db from '../utils/db.js';
 import * as media from '../services/media.js';
-import { detectLanguage, detectTone, fromWhisperLanguage } from '../services/language.js';
+import { detectLanguage, detectTone, languageInfo } from '../services/language.js';
 import { generateReply, detectMood, needsOwner } from '../core/brain.js';
 import { routeMessage, managerEnabled } from '../core/manager.js';
 import * as reasoningModule from '../services/reasoning.js';
@@ -47,10 +50,10 @@ import {
 } from '../core/tools.js';
 import { ingest, markAsked, markQuoted, getState, mergeExternalFields } from '../core/projectIntake.js';
 import { buildQuote, formatQuote } from '../core/pricing.js';
-import { firstNoticeLanguage } from '../services/firstReplyDisclosure.js';
+import { firstNoticeLanguage, bindVoiceNotice } from '../services/firstReplyDisclosure.js';
 import { createReplyChannel, beginBatch, batchIdOf } from '../core/replyChannel.js';
-import { guardReply, safeLine, rememberClaims, voiceOf } from '../core/replyGuard.js';
-import { scopeGuard } from '../core/scope.js';
+import { guardReply, safeLine, rememberClaims, voiceOf, unsupportedPromise, askOwnerLine } from '../core/replyGuard.js';
+import { scopeGuard, mediaInScope, mediaRedirect } from '../core/scope.js';
 import { controlEnabled, conversationSettings } from '../services/conversation.js';
 import { decide, recordDecision } from '../services/decision.js';
 import * as briefs from '../services/brief.js';
@@ -69,11 +72,14 @@ import {
 } from '../core/humanTouch.js';
 import { replyTiming, createTypingSession } from '../core/timing.js';
 import * as timeline from '../services/timeline.js';
-import { transcribe, sttEnabled, looksMeaningful } from '../services/transcription.js';
+import { transcribe, sttEnabled } from '../services/transcription.js';
+import { mediaLine, mediaSpeechText } from '../services/mediaReplies.js';
+import { chooseVoiceLanguage, matchesVoiceLanguage, writtenLanguage, noteVoiceVote } from '../services/voicePolicy.js';
 import { visionEnabled, analyzeImage } from '../services/vision.js';
 import { understandVideo, videoCapabilities } from '../services/video.js';
+import { ttsReason } from '../services/ttsFailure.js';
 import { ttsEnabled, buildVoiceNote, shouldSpeak, speechTextFor } from '../services/tts.js';
-import { extractText, summarizeDocument, extractProjectBrief, looksLikeBrief, understoodReply } from '../services/documents.js';
+import { CHAT_DOC_BYTES, DocumentLimit, extractText, summarizeDocument, extractProjectBrief, looksLikeBrief, understoodReply } from '../services/documents.js';
 import { scheduleFollowUp, cancelFor } from '../services/followUps.js';
 import { analyze as spamAnalyze, applyAction, WARN_MESSAGE } from '../services/spamGuard.js';
 import { rememberMessage } from '../services/deletedMessages.js';
@@ -85,7 +91,6 @@ import { lookupNumber } from '../services/geo.js';
 // ── per-chat message buffering (humans don't reply to every single line) ──
 const buffers = new Map();
 const processedIds = new Set();
-const ownSentIds = new Set();
 
 function track(set, id) {
   if (!id) return;
@@ -96,9 +101,7 @@ function track(set, id) {
   }
 }
 
-export function noteSent(ids = []) {
-  for (const id of ids) if (id) track(ownSentIds, id);
-}
+export { noteSent };
 
 const isPaused = (contact) =>
   !!(contact?.bot_paused_until && new Date(contact.bot_paused_until) > new Date());
@@ -134,10 +137,22 @@ export async function handleIncoming(transport, rawIncoming, { now = null } = {}
     // like the Baileys transport would have done it.
     const incoming = rawIncoming?.key ? normalizeBaileys(rawIncoming) : normalizeIncoming(rawIncoming || {});
     if (!incoming.chat || !incoming.number) return;
+    const staffChat = staff(incoming.number) && (!incoming.fromMe || incoming.number === config.owner.number);
+    const testing = staffChat && testActive(incoming.number, clock());
+    const command = staffChat && incoming.kind === 'text' && /^\.testmode(?:\s|$)/i.test(incoming.text.trim());
+    const run = () => dispatchIncoming(transport, incoming, clock, testing, command);
+    return await (testing && !command ? asTestCustomer(incoming.number, run) : run());
+  } catch (err) {
+    console.error('❌ handleIncoming:', err.message);
+    db.logEvent('handler_error', null, err.message);
+  }
+}
 
+async function dispatchIncoming(transport, incoming, clock, testing, command) {
     const msgId = incoming.id;
-    if (msgId && processedIds.has(msgId)) return;
-    track(processedIds, msgId);
+    const key = msgId && `${incoming.chat}:${msgId}`;
+    if (key && processedIds.has(key)) return;
+    track(processedIds, key);
 
     const jid = incoming.chat;
     const kind = media.chatKind(jid);
@@ -152,14 +167,16 @@ export async function handleIncoming(transport, rawIncoming, { now = null } = {}
 
     // A protected clip caption is transient too. Do not put it in deleted
     // message recovery, quiet-hours payloads, source attribution or previews.
-    const privateInput = protectedTurn(incoming);
+    const privateInput = protectedTurn(incoming) || ['audio','voice'].includes(incoming.kind);
     const info = privateInput ? { ...incoming, text: '', caption: '' } : incoming;
     const number = incoming.number;
-    if (!incoming.fromMe && db.isForgotten(number)) return; // before remembering or attributing this contact again
+    if (ownEcho(jid, msgId) || (incoming.fromMe && seenSendId(msgId))) return;
+    const customer = (testing && !command) || (!incoming.fromMe && !staff(number));
+    if (customer && db.isForgotten(number)) return; // before remembering or attributing this contact again
 
+    if (customer) traffic('traffic_in', number, info.kind);
     const lease = workerAccess(clock());
     if (lease) {
-      const customer = !incoming.fromMe && number !== config.owner.number && !isTeam(number);
       const stop = customer && detectOptOut(info.text || info.caption || '');
       if (!lease.canRun || (customer && !stop && (!admit('chat', 1, number, clock()) || (info.kind === 'video' && !admit('video', 1, '', clock()))))) {
         if (stop) recordOptOut(number);
@@ -168,12 +185,17 @@ export async function handleIncoming(transport, rawIncoming, { now = null } = {}
       }
     }
     // ── the owner's own messages ───────────────────────────
-    if (incoming.fromMe) {
-      if (ownSentIds.has(msgId)) return; // our own send echoed back
+    if (command) {
+      const reply = testCommand(number, info.text.trim(), clock());
+      const sent = await transport.sendMessage(jid, { text: reply });
+      noteSent([sent?.key?.id]);
+      return;
+    }
+    if (!testing && incoming.fromMe) {
       return await handleOwnerSide(transport, { jid, number, info, incoming, clock });
     }
 
-    if (number === config.owner.number) {
+    if (!testing && number === config.owner.number) {
       // Message to yourself from another device
       if (isCommand(info.text)) return await runCommand(transport, jid, info.text, number);
       return;
@@ -181,7 +203,7 @@ export async function handleIncoming(transport, rawIncoming, { now = null } = {}
 
     // ── team members (multi-user) ──────────────────────────
     // A teammate messaging the bot is an operator, never a client.
-    if (isTeam(number)) {
+    if (!testing && isTeam(number)) {
       return await handleTeammate(transport, jid, number, info);
     }
 
@@ -207,7 +229,10 @@ export async function handleIncoming(transport, rawIncoming, { now = null } = {}
 
     const existing = db.getContact(number);
     const friend = isFriend(number);
+    const written = info.kind === 'text' && writtenLanguage(info.text);
+    if (written) noteVoiceVote(number, null);
     const contact = db.upsertContact(number, {
+      ...(written ? { language: written.code, locale: written.locale } : {}),
       firstNoticeLanguage: !existing ? firstNoticeLanguage(info.text || info.caption) : null,
       jid,
       push_name: incoming.pushName || existing?.push_name || null,
@@ -413,10 +438,6 @@ export async function handleIncoming(transport, rawIncoming, { now = null } = {}
     }
 
     enqueue(transport, jid, number, { incoming, receivedAt: timeline.received(number).receivedAt }, clock);
-  } catch (err) {
-    console.error('❌ handleIncoming:', err.message);
-    db.logEvent('handler_error', null, err.message);
-  }
 }
 
 // ════════════════════════════════════════════════════════════
@@ -461,12 +482,17 @@ async function handleOwnerSide(sock, { jid, number, info, incoming, clock = real
     return answerOwnerQuestion(sock, jid, text);
   }
 
+  if (isTeam(number)) return; // an owner writing to a teammate is not a customer hand-off
+
   // Owner replied manually to a client → step back for a while
+  if (!['text','image','audio','voice','document','video','sticker','location','contact'].includes(info.kind)) return;
   const minutes = config.behavior.handoffMinutes;
   const until = new Date(clock().getTime() + minutes * 60000).toISOString();
+  const alreadyPaused = Date.parse(db.getContact(number)?.bot_paused_until) > clock().getTime();
+  traffic('traffic_owner', number, info.kind);
   db.setContactPaused(number, until);
   memory.saveOwnerTurn(number, text);
-  db.logEvent('handoff', number, { minutes });
+  if (!alreadyPaused) db.logEvent('handoff', number, { minutes, reason: 'manual_owner_reply' });
   memory.summarizeIfNeeded(number).catch(() => {});
 
   // Phase 4: the owner just answered something himself. If his answer differs
@@ -819,15 +845,11 @@ async function runBatch(sock, jid, number, items, ctx) {
 
   const parts = [];
   const problems = [];
-  let clientSentVoice = false;
 
   for (const { incoming } of items.slice(0, 5)) {
     try {
       const part = await interpretItem({ transport: sock, incoming, number });
-      if (part) {
-        parts.push(part);
-        if (part.kind === 'voice') clientSentVoice = true;
-      }
+      if (part) parts.push(part);
     } catch (err) {
       console.error(`Media (${incoming.kind}) error:`, err.message);
       db.logEvent('media_error', number, { kind: incoming.kind, error: err.message });
@@ -840,24 +862,48 @@ async function runBatch(sock, jid, number, items, ctx) {
     return;
   }
 
+  const redirected = parts.find(p => p.redirect);
+  if (redirected) {
+    const line = mediaRedirect(contact.language || 'en');
+    await channel.say(line, { delay: 200 });
+    return;
+  }
   const humanText = parts
     .map((p) => p.text || '')
     .filter(Boolean)
     .join('\n')
     .trim();
 
+  const turnKind = parts.length > 1 ? 'mixed' : parts[0].kind;
+  const voicePart = parts.find(p => p.kind === 'voice');
+  let policy;
+  if (voicePart) {
+    policy = chooseVoiceLanguage({ number, contact, text: voicePart.text, detector: voicePart.lang,
+      seconds: voicePart.seconds, confidence: voicePart.confidence,
+      written: parts.filter(p => p.kind === 'text').map(p => p.text).join(' ') });
+    noteVoiceVote(number, policy.decision === 'written' ? null : policy.vote);
+    if (!policy.language) { await notifyOwner(sock, 'Voice reply held: configure a supported business language.'); return; }
+    bindVoiceNotice(number, policy);
+    ctx.lang = policy.code;
+    if (policy.mayUpdate) db.upsertContact(number, { language: policy.code, locale: policy.locale });
+    if (policy.clarify) {
+      const line = await mediaLine('clarify', policy);
+      if (line) await channel.say(line, { delay: 200 });
+      return;
+    }
+    // Legacy intake/booking/tools remain available. Guard deterministic shortcuts
+    // as well as model output; never keep mismatched audio with replacement text.
+    const say = channel.say;
+    channel.say = async (text, opts) => matchesVoiceLanguage(text, policy) ? say(text, { ...opts, holdingManaged: true })
+      : say(await mediaLine('retryDraft', policy), { delay: 200 });
+  }
   const modelText = renderForModel(parts);
   // The conversation's language, not this message's: a short "Yes" or a
   // forwarded PDF must not move the chat into another language.
   const primaryKind = parts[0]?.kind || 'text';
-  let langInfo = replyLanguage(number, humanText || '', { kind: primaryKind, contact });
+  let langInfo = policy || replyLanguage(number, humanText || '', { kind: primaryKind, contact });
   if (!langInfo || langInfo.code === 'unknown') {
-    // A voice note carries its own language tag from Whisper — trust it
-    const voicePart = parts.find((p) => p.kind === 'voice' && p.lang);
-    const fromVoice = voicePart ? fromWhisperLanguage(voicePart.lang) : null;
-    if (fromVoice) langInfo = fromVoice;
-    else if (contact.language) langInfo = detectLanguage(contact.language);
-    else langInfo = detectLanguage(humanText || 'voice');
+    langInfo = contact.language ? languageInfo(contact.language) : detectLanguage(humanText);
   }
   db.logEvent('language_choice', number, { code: langInfo.code, source: langInfo.source || 'detected', sticky: !!langInfo.sticky });
   ctx.lang = langInfo.code;
@@ -874,7 +920,7 @@ async function runBatch(sock, jid, number, items, ctx) {
   if (asksIfBot(humanText)) {
     const answer = honestBotAnswer(langInfo.code);
     try {
-      memory.saveUserTurn(number, humanText, 'text', { lang: langInfo.code, askedBot: true });
+      memory.saveUserTurn(number, humanText, turnKind, { lang: langInfo.code, askedBot: true });
       const sentHonest = await channel.say(answer, { incomingText: humanText });
       memory.saveAssistantTurn(number, answer, 'text');
       noteSent(Array.isArray(sentHonest) ? sentHonest.map((m) => m?.key?.id) : [sentHonest?.key?.id]);
@@ -936,7 +982,7 @@ async function runBatch(sock, jid, number, items, ctx) {
       if (!pendingDecision) {
         // Silence, but not accidental silence: the reason is in `.decisions`, and
         // the two-in-a-row limit means nobody is ghosted for long.
-        memory.saveUserTurn(number, humanText, parts.length > 1 ? 'mixed' : parts[0].kind, { lang: langInfo.code, decision: decision.reason });
+        memory.saveUserTurn(number, humanText, turnKind, { lang: langInfo.code, decision: decision.reason });
         channel.claim();
         db.logEvent('decision_ignore', number, { reason: decision.reason });
         return;
@@ -948,7 +994,7 @@ async function runBatch(sock, jid, number, items, ctx) {
       const emoji = ackReaction(humanText);
       const incomingKey = items[0]?.incoming?.id || null;
       const reacted = incomingKey ? await sendReaction(sock, jid, { remoteJid: jid, id: incomingKey, fromMe: false }, emoji) : false;
-      memory.saveUserTurn(number, humanText, 'text', { lang: langInfo.code, decision: 'react' });
+      memory.saveUserTurn(number, humanText, turnKind, { lang: langInfo.code, decision: 'react' });
       channel.claim();
       if (reacted) {
         noteSent([incomingKey]);
@@ -969,7 +1015,7 @@ async function runBatch(sock, jid, number, items, ctx) {
           memory.saveAssistantTurn(number, decision.text, 'text');
           noteSent([sentH?.key?.id]);
         }
-        memory.saveUserTurn(number, humanText, parts.length > 1 ? 'mixed' : parts[0].kind, { lang: langInfo.code, decision: decision.reason });
+        memory.saveUserTurn(number, humanText, turnKind, { lang: langInfo.code, decision: decision.reason });
       } catch (err) {
         db.logEvent('decision_handover_error', number, err.message);
       }
@@ -986,7 +1032,7 @@ async function runBatch(sock, jid, number, items, ctx) {
     // ignore limit): the text is written, so no model is spent on it.
     if (decision.text) {
       try {
-        memory.saveUserTurn(number, humanText, parts.length > 1 ? 'mixed' : parts[0].kind, { lang: langInfo.code, decision: decision.reason });
+        memory.saveUserTurn(number, humanText, turnKind, { lang: langInfo.code, decision: decision.reason });
         const sentLine = await channel.say(decision.text, { incomingText: humanText });
         memory.saveAssistantTurn(number, decision.text, 'text');
         noteSent([sentLine?.key?.id]);
@@ -1004,7 +1050,7 @@ async function runBatch(sock, jid, number, items, ctx) {
     const emoji = ackReaction(humanText);
     const incomingKey = items[0]?.incoming?.id || null;
     const reacted = incomingKey ? await sendReaction(sock, jid, { remoteJid: jid, id: incomingKey, fromMe: false }, emoji) : false;
-    memory.saveUserTurn(number, humanText, 'text', { lang: langInfo.code, ack: true });
+    memory.saveUserTurn(number, humanText, turnKind, { lang: langInfo.code, ack: true });
     if (reacted) {
       channel.claim();
       // A reaction is not a reply: nothing else goes out for this batch.
@@ -1029,7 +1075,7 @@ async function runBatch(sock, jid, number, items, ctx) {
     const scope = scopeGuard(humanText, langInfo);
     if (scope.handled) {
       try {
-        memory.saveUserTurn(number, humanText, 'text', { lang: langInfo.code, mood, offTopic: scope.kind });
+        memory.saveUserTurn(number, humanText, turnKind, { lang: langInfo.code, mood, offTopic: scope.kind });
         const sentScope = await channel.say(scope.reply, { incomingText: humanText });
         memory.saveAssistantTurn(number, scope.reply, 'text');
         noteSent([sentScope?.key?.id]);
@@ -1175,7 +1221,7 @@ async function runBatch(sock, jid, number, items, ctx) {
     try {
       const turn = await handleBookingTurn({ number, text: humanText, lang: langInfo.code, now: ctx.clock() });
       if (turn.handled) {
-        memory.saveUserTurn(number, humanText, parts.length > 1 ? 'mixed' : parts[0].kind, { lang: langInfo.code, booking: true });
+        memory.saveUserTurn(number, humanText, turnKind, { lang: langInfo.code, booking: true });
         const sentB = await channel.say(turn.reply, { delay: 500 });
         memory.saveAssistantTurn(number, turn.reply, 'text');
         noteSent([sentB?.key?.id]);
@@ -1197,7 +1243,7 @@ async function runBatch(sock, jid, number, items, ctx) {
       const turn = ready ? null : handleCloserTurn({ number, text: humanText, lang: langInfo.code, now: ctx.clock() });
       const out = turn?.handled ? turn : ready ? startOrder({ number, text: humanText, lang: langInfo.code, now: ctx.clock() }) : null;
       if (out) {
-        memory.saveUserTurn(number, humanText, parts.length > 1 ? 'mixed' : parts[0].kind, { lang: langInfo.code, closer: true });
+        memory.saveUserTurn(number, humanText, turnKind, { lang: langInfo.code, closer: true });
         memory.saveAssistantTurn(number, out.reply, 'text');
         noteSent([(await channel.say(out.reply, { delay: 500 }))?.key?.id]);
         db.logEvent('closer_turn', number, { kind: out.kind || (ready ? 'ready' : null), order: out.order?.id || null });
@@ -1234,7 +1280,7 @@ async function runBatch(sock, jid, number, items, ctx) {
     if (noPrice || missingPolicy) {
       const kind = noPrice ? 'price' : missingPolicy;
       try {
-        memory.saveUserTurn(number, humanText, parts.length > 1 ? 'mixed' : parts[0].kind, { lang: langInfo.code, ownerTask: kind });
+        memory.saveUserTurn(number, humanText, turnKind, { lang: langInfo.code, ownerTask: kind });
         const line = noGuessLine(kind, langInfo.code);
         const sentN = await channel.say(line, { incomingText: humanText });
         memory.saveAssistantTurn(number, line, 'text');
@@ -1246,6 +1292,7 @@ async function runBatch(sock, jid, number, items, ctx) {
         db.logEvent('owner_task_created', number, { kind });
         await notifyOwner(sock, ownerTaskText({ number, kind, question: humanText }));
         db.setContactPaused(number, new Date(Date.now() + config.behavior.handoffMinutes * 60_000).toISOString());
+        db.logEvent('handoff', number, { reason: 'missing_business_fact' });
         await notifyOperator(sock, number, `❓ A question only you can answer (+${number}). The bot did not guess.`);
       } catch (err) {
         db.logEvent('owner_task_error', number, err.message);
@@ -1265,7 +1312,7 @@ async function runBatch(sock, jid, number, items, ctx) {
     const turn = collected || conflicted;
     if (turn) {
       try {
-        memory.saveUserTurn(number, humanText, parts.length > 1 ? 'mixed' : parts[0].kind, { lang: langInfo.code, collector: turn.kind });
+        memory.saveUserTurn(number, humanText, turnKind, { lang: langInfo.code, collector: turn.kind });
         const sentC = await channel.say(turn.reply, { incomingText: humanText });
         memory.saveAssistantTurn(number, turn.reply, 'text');
         noteSent([sentC?.key?.id]);
@@ -1327,7 +1374,7 @@ async function runBatch(sock, jid, number, items, ctx) {
   const confirmationReply = await handleToolConfirmation(sock, jid, number, humanText, langInfo);
   if (confirmationReply) {
     await channel.say(confirmationReply, { incomingText: humanText });
-    memory.saveUserTurn(number, humanText, 'text', { lang: langInfo.code, mood });
+    memory.saveUserTurn(number, humanText, turnKind, { lang: langInfo.code, mood });
     memory.saveAssistantTurn(number, confirmationReply, 'text');
     return;
   }
@@ -1342,7 +1389,7 @@ async function runBatch(sock, jid, number, items, ctx) {
       const lang = langInfo?.code === 'ur' ? 'ur' : langInfo?.code === 'roman-ur' ? 'roman-ur' : 'en';
       try {
         await channel.say(emergencyReply(lang), { incomingText: humanText });
-        memory.saveUserTurn(number, humanText, 'text', { lang: langInfo?.code, mood });
+        memory.saveUserTurn(number, humanText, turnKind, { lang: langInfo?.code, mood });
         memory.saveAssistantTurn(number, emergencyReply(lang), 'text');
       } catch (err) {
         db.logEvent('agent_emergency_error', number, err.message);
@@ -1368,13 +1415,12 @@ async function runBatch(sock, jid, number, items, ctx) {
   if (quote && priceAsk) {
     // Stored before it is sent, like every other path: the turn is part of the
     // conversation even if the send itself fails.
-    memory.saveUserTurn(number, humanText, parts.length > 1 ? 'mixed' : parts[0].kind, { lang: langInfo.code, mood, quote: true });
+    memory.saveUserTurn(number, humanText, turnKind, { lang: langInfo.code, mood, quote: true });
     const sentQuote = await deliverQuote(sock, jid, number, intake, quote, { channel });
     if (sentQuote) {
       memory.saveAssistantTurn(number, sentQuote, 'text');
       db.upsertContact(number, {
-        language: langInfo.code,
-        locale: langInfo.locale,
+        ...(policy && !policy.mayUpdate ? {} : {language: langInfo.code, locale: langInfo.locale}),
         category: 'lead',
         stage: 'quoted',
       });
@@ -1569,6 +1615,10 @@ async function runBatch(sock, jid, number, items, ctx) {
       extra: quote ? [quote.local?.min, quote.local?.max, quote.pkrMin, quote.pkrMax] : [],
       voice: voiceOf(),
     };
+    if (unsupportedPromise(replyText)) {
+      replyText = askOwnerLine(langInfo.code);
+      db.logEvent('unsupported_promise_blocked', number, null);
+    }
     let verdictG = guardReply({ text: replyText, langInfo, ...guardCtx });
     if (!verdictG.ok) {
       // The draft is kept in the event so the eval harness can report what the
@@ -1629,7 +1679,7 @@ async function runBatch(sock, jid, number, items, ctx) {
   }
 
   if (!replyText) {
-    memory.saveUserTurn(number, humanText, parts.length > 1 ? 'mixed' : parts[0].kind, {
+    memory.saveUserTurn(number, humanText, turnKind, {
       lang: langInfo.code,
       mood,
       note: 'no_reply_generated',
@@ -1667,19 +1717,20 @@ async function runBatch(sock, jid, number, items, ctx) {
   const voiceMode = db.getSetting('tts_mode', config.tts.mode);
   const firstMessage = (contact?.message_count || 0) <= 1;
   let voice = null, shortened = false;
-  if (shouldSpeak({ mode: voiceMode, clientSentVoice, text: humanText, firstMessage })) {
+  if ((!policy || matchesVoiceLanguage(replyText, policy)) && shouldSpeak({ mode: voiceMode, clientSentVoice: !!voicePart, text: humanText, firstMessage })) {
     try {
       // Only the part that fits in ~20 s is spoken; the text is sent either way,
       // and a quote is never voice-only (see sendHuman).
-      const spoken = speechTextFor(replyText, { langInfo });
-      voice = await buildVoiceNote(spoken, { langInfo });
+      const chunk = speechTextFor(replyText, { langInfo });
+      const spoken = policy ? await mediaSpeechText(chunk, null, policy) : chunk;
+      voice = spoken && await buildVoiceNote(spoken, { langInfo, policy, notify: (_line, reason) => queueTtsNotice(sock, config.owner.jid, reason) });
       if (voice && spoken.trim() !== replyText.trim()) {
         shortened = true;
         db.logEvent('tts_shortened', number, { from: replyText.length, to: spoken.length });
       }
     } catch (err) {
       // A failed voice note is not a failed reply: the text goes out alone.
-      db.logEvent('tts_failed', number, err.message);
+      db.logEvent('tts_failed', null, { reason: ttsReason(err) });
       voice = null;
     }
   }
@@ -1689,7 +1740,7 @@ async function runBatch(sock, jid, number, items, ctx) {
   rememberClaims(number, replyText);
 
   // ── persist the turn ────────────────────────────────────
-  memory.saveUserTurn(number, humanText, parts.length > 1 ? 'mixed' : parts[0].kind, {
+  memory.saveUserTurn(number, humanText, turnKind, {
     lang: langInfo.code,
     mood,
     parts: parts.map((p) => p.kind),
@@ -1697,12 +1748,11 @@ async function runBatch(sock, jid, number, items, ctx) {
   memory.saveAssistantTurn(number, replyText, voice ? 'voice' : 'text');
 
   db.upsertContact(number, {
-    language: langInfo.code,
-    locale: langInfo.locale,
+    ...(policy && !policy.mayUpdate ? {} : {language: langInfo.code, locale: langInfo.locale}),
     tone: toneInfo.tone !== 'neutral' ? toneInfo.tone : contact.tone || 'neutral',
     category: intake.state.stage === 'quoted' ? 'lead' : contact.category || 'lead',
     stage: intake.state.stage === 'quoted' ? 'quoted' : contact.stage === 'new' ? 'discovering' : contact.stage,
-    voice_pref: voice ? 'yes' : clientSentVoice ? (contact.voice_pref || 'unknown') : contact.voice_pref,
+    voice_pref: voice ? 'yes' : contact.voice_pref,
   });
 
   db.logEvent('message_in', number, {
@@ -1766,7 +1816,11 @@ async function interpretItem({ transport, incoming, number }) {
   const caption = incoming.caption || '';
   // One call, whatever the transport: Baileys downloads the proto it kept,
   // the Cloud API fetches by media id. The handler does not care which.
-  const download = () => transport.getMedia(incoming);
+  const download = opts => transport.getMedia(incoming, opts);
+  const scope = decision => {
+    db.logEvent('media_scope', number, { kind: info.kind, decision });
+    return { kind: info.kind, redirect: decision !== 'in_scope' };
+  };
 
   switch (incoming.kind) {
     case 'text': {
@@ -1776,18 +1830,15 @@ async function interpretItem({ transport, incoming, number }) {
 
     case 'voice':
     case 'audio': {
-      if (!sttEnabled() || info.seconds > config.stt.maxSeconds) return { kind: 'voice', text: '[Voice note — could not be transcribed]', unreadable: true };
-      const { buffer, mimetype } = await download();
-      const result = await transcribe(buffer, { mimetype });
-      if (!result?.text || !looksMeaningful(result.text)) {
-        return { kind: 'voice', text: '[Voice note — could not be transcribed]', unreadable: true };
+      let speech;
+      if (sttEnabled() && info.seconds <= config.stt.maxSeconds) {
+        try {
+          const { buffer, mimetype } = await download({maxBytes: 25 * 1024 * 1024});
+          speech = await transcribe(buffer, { mimetype });
+        } catch { /* an unreadable note takes the same short clarification path */ }
       }
-      return {
-        kind: 'voice',
-        text: result.text,
-        seconds: Math.round(result.duration || info.seconds || 0),
-        lang: result.language,
-      };
+      return { kind: 'voice', text: speech?.text || '', lang: speech?.language,
+        seconds: speech?.duration || info.seconds || 0, confidence: speech?.confidence };
     }
 
     case 'image':
@@ -1807,24 +1858,27 @@ async function interpretItem({ transport, incoming, number }) {
           const { visualLookup } = await import('../services/visualSearch.js');
           const visual = await visualLookup({ buffer, mimetype, number });
           if (visual.handled) {
+            if (visual.decision === 'none' && !mediaInScope('', caption)) return scope('unrelated');
+            scope('in_scope');
             return { kind: 'image', text: caption || '', caption, visual };
           }
         }
       }
-      if (!visionEnabled()) {
-        return {
-          kind: 'image',
-          text: caption || '[Image sent — I cannot see images right now]',
-          unreadable: !caption,
-        };
-      }
+      // Without a visual observation we can still handle the customer's caption or
+      // a payment proof for an outstanding order. Never invent a description.
+      const captionOnly = () => {
+        if (!caption && !mediaInScope('') && !db.get("SELECT 1 FROM orders WHERE chat=? AND status='awaiting_payment' LIMIT 1", [incoming.chat]))
+          return scope('unclassified');
+        return { kind: 'image', text: caption || '[Image sent — I could not open it]', unreadable: !caption };
+      };
+      if (!visionEnabled()) return captionOnly();
       const { buffer, mimetype } = await readMedia();
       const dossier = memory.getDossier(number);
       const context = describeContext(dossier);
       const vision = await analyzeImage({ buffer, mimetype, caption, context });
-      if (!vision) {
-        return { kind: 'image', text: caption || '[Image sent — I could not open it]', unreadable: !caption };
-      }
+      if (!vision) return captionOnly();
+      if (!mediaInScope(vision.description, caption)) return scope('unrelated');
+      scope('in_scope');
       return {
         kind: 'image',
         text: vision.description,
@@ -1856,8 +1910,17 @@ async function interpretItem({ transport, incoming, number }) {
     }
 
     case 'document': {
-      const { buffer, mimetype } = await download();
-      const text = await extractText(buffer, { mimetype, fileName: info.fileName });
+      let text;
+      try {
+        const { buffer, mimetype } = await download({ maxBytes: CHAT_DOC_BYTES });
+        text = await extractText(buffer, { mimetype, fileName: info.fileName, chatUpload: true });
+      } catch (err) {
+        if (err instanceof media.MediaTooBigError) return scope('byte_limit');
+        if (err instanceof DocumentLimit) return scope(err.message);
+        throw err;
+      }
+      if (!mediaInScope(text || '', caption)) return scope('unrelated');
+      scope('in_scope');
       if (!text) {
         return {
           kind: 'document',

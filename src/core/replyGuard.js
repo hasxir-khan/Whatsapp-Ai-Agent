@@ -369,6 +369,27 @@ export function checkForbidden(text = '') {
   return problems;
 }
 
+// Operational commitments are different from numbers. A stated delivery area is
+// not authority to expand it, and a customer's own suggestion is not a policy.
+const commitment = /\b(?:look(?:ing)? into|explor(?:e|ing)|consider(?:ing)?|plan(?:ning)? (?:on|to)|working (?:on|to)|(?:we|i)(?:['’]ll| will| can| could| are going to))\b[^.!?]{0,75}\b(?:expand|extend|introduc|launch|waiv|add|arrang|refund|reimburs|chang|guarantee)\w*/i;
+const policyClaim = /\b(?:free (?:shipping|delivery|returns?)|(?:same|next)[ -]day delivery|lifetime warranty|guaranteed (?:delivery|refund)|(?:we (?:deliver|ship) to|we (?:offer|provide|accept) (?:a |full )?(?:refunds?|returns?|exchanges?)))\b/i;
+const normalizeClaim = text => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+export function unsupportedPromise(text, data = profile()) {
+  const claims = String(text).split(/[.!?؟۔\n]+/u).flatMap(sentence => {
+    const match = commitment.exec(sentence) || policyClaim.exec(sentence);
+    return match ? [normalizeClaim(sentence.slice(match.index))] : [];
+  });
+  if (!claims.length) return false;
+  const sources = [];
+  walk([data?.business?.delivery, data?.business?.policies, data?.business?.offers, data?.policies,
+    data?.faqs?.map?.(q => q.a || q.answer), data?.catalog?.items ?? (Array.isArray(data?.catalog) ? data.catalog : [])],
+    s => sources.push(normalizeClaim(s)));
+  return claims.some(claim => !sources.some(s => (' ' + s + ' ').includes(' ' + claim + ' ') && !/\b(?:not|never|no|cannot)\b/.test(s)));
+}
+export function askOwnerLine(lang) {
+  return ({ ur: 'کیا آپ چاہیں گے کہ میں مالک سے پوچھوں؟', 'roman-ur': 'Kya main owner se poochun?' })[lang] || 'Would you like me to ask the owner?';
+}
+
 /**
  * The whole gate.
  * @returns {{ok:boolean, problems:string[]}}
@@ -399,6 +420,7 @@ export function guardReply({
 
   problems.push(...checkLanguage(body, langInfo));
 
+  if (scope && unsupportedPromise(body)) problems.push('unsupported policy or action');
   if (scope) problems.push(...checkClaims(body, { allowed: allowedFacts({ extra, chat }), chat }));
 
   // Mixed voice is reported, and only blocks the send when the caller asks for

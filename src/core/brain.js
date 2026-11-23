@@ -358,7 +358,7 @@ export function systemPrompt({
 
   parts.push('');
   parts.push('── HARD RULES ──');
-  parts.push('• Never invent prices, timelines, links, or promises. Use only the price list and facts above.');
+  parts.push('• Never invent prices, timelines, links, or promises. Use only the price list and facts above. Do not promise to investigate, expand delivery, change policy or take action unless the business explicitly offers it. Otherwise ask whether they want you to check with the owner.');
   parts.push('• Never agree to a discount beyond ' + (OWNER.maxDiscountPercent ?? 10) + '% without the owner.');
   parts.push('• If they ask for a refund, legal/contract talk, a custom price, a partnership/job, or sound angry about money — say you will get ' + ownerName + ' personally on it, and stop negotiating.');
   parts.push('• Do not accept or claim payments. Do not share personal data of anyone.');

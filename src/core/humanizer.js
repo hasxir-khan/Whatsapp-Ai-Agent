@@ -8,7 +8,7 @@ import { sendReliable } from '../services/outbox.js';
 import { replyTiming, planReplyDelay, createTypingSession, typingCapabilities, readDelayMs, scaled, holdingLine } from './timing.js';
 import * as timeline from '../services/timeline.js';
 import * as providerTrace from '../services/providerTrace.js';
-import { isNumberHeavy } from './brevity.js';
+import { isNumberHeavy, uniqueSentences } from './brevity.js';
 import { presenceChannel } from '../transport/contract.js';
 import { noteTyping } from '../services/transportAudit.js';
 
@@ -37,7 +37,7 @@ export function polish(text = '') {
     .replace(/^(here('|’)s|here is) (the|a|your) [^:\n]*:\s*/i, '')
     .trim();
 
-  return out;
+  return uniqueSentences(out);
 }
 
 /**
@@ -206,7 +206,7 @@ export async function sendHuman(
   text,
   { incomingText = '', voice = null, session = null, receivedAt = null, chat = null, lang = 'en', shouldSend = null, companionText = false, holdingManaged = false } = {}
 ) {
-  const bubbles = companionText ? [String(text || '').trim()].filter(Boolean) : splitIntoBubbles(text);
+  const bubbles = companionText ? [uniqueSentences(text).trim()].filter(Boolean) : splitIntoBubbles(text);
   if (!bubbles.length) return [];
 
   const timing = replyTiming();
@@ -269,8 +269,7 @@ export async function sendHuman(
           sent.push(msg);
         } catch {
           // Voice note refused (permanent) — fall back to the same text
-          await sendReliable(sock, jid, { text: bubble }).catch(() => {});
-          sent.push(null);
+          sent.push(await sendReliable(sock, jid, { text: bubble }).catch(() => null));
         } finally {
           // "recording…" must not survive the note, whether it was sent or not.
           ownSession.pause();
@@ -333,7 +332,7 @@ function markProviderDone(key, chat) {
 
 /** The pre-timing behaviour, kept for `REPLY_TIMING=false`. */
 async function legacySendHuman(sock, jid, text, { incomingText = '', voice = null, companionText = false, shouldSend = null } = {}) {
-  const bubbles = companionText ? [String(text || '').trim()].filter(Boolean) : splitIntoBubbles(text);
+  const bubbles = companionText ? [uniqueSentences(text).trim()].filter(Boolean) : splitIntoBubbles(text);
   if (!bubbles.length) return [];
 
   const sent = [];

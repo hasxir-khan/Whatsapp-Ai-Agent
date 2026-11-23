@@ -1,3 +1,4 @@
+import { once } from 'node:events';
 // src/boot.js
 // Boot: config → memory → dashboard → transport → live.
 //
@@ -141,7 +142,7 @@ export async function boot({ handleRoute = null, publicRoute = null } = {}) {
       process.exit(1);
     }
     if (lock.recovered) console.warn('🔒 A stale session lock was taken over (the previous process is gone)');
-    const release = () => releaseSessionLock();
+    const release = () => !lock.skipped && releaseSessionLock();
     process.on('exit', release);
     process.on('SIGINT', () => {
       release();
@@ -157,6 +158,10 @@ export async function boot({ handleRoute = null, publicRoute = null } = {}) {
     if (err.code === 'DB_RECOVERY_REQUIRED') await notifyDatabaseRecovery();
     throw err;
   }
+  // Do not restore credentials, start senders or even construct a transport until
+  // this worker owns its HTTP port. once() rejects on listen errors (e.g. EADDRINUSE).
+  const server = startServer({ handleRoute, publicRoute });
+  if (server) await once(server, 'listening');
   startAutoSave();
   startDailySnapshots();
   startHealthMonitor({ onError: () => console.error('Health check unavailable') }); // webhook still works if WhatsApp never connects
@@ -171,8 +176,6 @@ export async function boot({ handleRoute = null, publicRoute = null } = {}) {
   sweepTemp();
   const cleanupTimer = setInterval(sweepTemp, 30 * 60 * 1000);
   cleanupTimer.unref?.();
-
-  startServer({ handleRoute, publicRoute });
 
   if (!hasLLM()) {
     console.warn('⚠️  No AI provider key set — the bot will answer with placeholders only.');

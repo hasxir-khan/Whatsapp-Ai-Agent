@@ -1,3 +1,4 @@
+import { readConfigJson } from '../config/json.js';
 // src/services/transportAudit.js
 // The evidence layer for the WhatsApp transport: what was sent, what came back,
 // and what the socket complained about.
@@ -445,13 +446,14 @@ export function environment() {
   const libsignal = packageVersion('libsignal') || packageVersion('@whiskeysockets/libsignal-node');
   let timing = { enabled: null, strategy: null };
   try {
-    const profile = JSON.parse(fs.readFileSync(path.join(config.paths.config, 'owner.json'), 'utf8'));
+    const profile = readConfigJson(path.join(config.paths.config, 'owner.json'), { optional: true });
     const explicit = profile?.typing?.strategy || process.env.TYPING_STRATEGY || null;
     timing = {
       enabled: process.env.REPLY_TIMING === undefined ? null : !['0', 'false', 'off'].includes(String(process.env.REPLY_TIMING).toLowerCase()),
       strategy: explicit ? String(explicit) : 'a (default: composing only)',
     };
-  } catch {
+  } catch (err) {
+    if (err.code === 'INVALID_CONFIG_JSON') throw err;
     timing = { enabled: process.env.REPLY_TIMING ?? null, strategy: process.env.TYPING_STRATEGY || 'a (default: composing only)' };
   }
   return {

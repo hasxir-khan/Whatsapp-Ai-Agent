@@ -82,6 +82,23 @@ export function splitSentences(text = '') {
   return out.filter(Boolean);
 }
 
+// Remove identical complete prose sentences before the sentence budget is applied.
+// Segment offsets preserve prices, URLs and layout; don't reconstruct a list or quote.
+const segments = new Intl.Segmenter(undefined, { granularity: 'sentence' });
+export function uniqueSentences(text = '') {
+  const seen = new Set();
+  let out = '';
+  for (const { segment } of segments.segment(String(text))) {
+    const key = segment.trim().replace(/\s+/gu, ' ').toLowerCase();
+    if (/[.!?؟۔][”'"’)]?$/u.test(key) && !/^[-*•\d]/u.test(key)) {
+      if (seen.has(key)) continue;
+      seen.add(key);
+    }
+    out += segment;
+  }
+  return out.trimEnd();
+}
+
 /** Lines that are a list, a table or a step-by-step: information, not prose. */
 export function isListLike(text = '') {
   const lines = String(text || '').split('\n').filter((l) => l.trim());
@@ -155,8 +172,9 @@ export function maxSentences() {
  * @returns {{text:string, changed:boolean, dropped:string[], reason:string|null}}
  */
 export function trimReply(text, { userText = '', maxSentences: cap = null, lang = null } = {}) {
-  const body = String(text || '').trim();
-  const result = { text: body, changed: false, dropped: [], reason: null };
+  const original = String(text || '').trim();
+  const body = uniqueSentences(original);
+  const result = { text: body, changed: body !== original, dropped: [], reason: null };
   if (!body) return result;
 
   // Exempt: lists, tables, quotes and anything the customer explicitly wanted

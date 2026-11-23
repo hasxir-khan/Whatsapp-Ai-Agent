@@ -8,6 +8,7 @@
 // or to plain text.
 
 import crypto from 'node:crypto';
+import { ttsFault, ttsReason } from './ttsFailure.js';
 import WebSocket from 'ws';
 
 const TRUSTED_CLIENT_TOKEN = '6A5AA1D4EAFF4E9FB37E23D68491D6F4';
@@ -78,6 +79,12 @@ export function synthesizeEdge(text, { voice = 'en-US-AriaNeural', rate = 0, pit
     }
     throw lastError || new Error('edge-tts failed');
   })();
+}
+
+// A rejected handshake isn't evidence of a bad clock without a discrepant server Date.
+export function edgeRejection(status, date, now = Date.now()) {
+  if (Math.abs(Date.parse(date) - now) >= 5 * 60000) return 'clock_skew';
+  return status >= 500 ? 'network' : ttsReason(new Error('handshake'), status);
 }
 
 function synthesizeOnce(text, { voice, rate, pitch, volume, timeoutMs, base, signal }) {
@@ -182,7 +189,8 @@ function synthesizeOnce(text, { voice, rate, pitch, volume, timeoutMs, base, sig
 
     ws.on('error', (err) => finish(err));
     ws.on('unexpected-response', (_req, res) => {
-      finish(new Error(`edge-tts rejected (HTTP ${res?.statusCode})`));
+      res.resume();
+      finish(ttsFault(edgeRejection(res.statusCode, res.headers?.date)));
     });
     ws.on('close', () => {
       if (!settled) {

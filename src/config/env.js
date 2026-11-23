@@ -1,9 +1,9 @@
+import { readConfigJson } from './json.js';
 import {billingLimit} from '../services/billingLease.js';
 // src/config/env.js
 // Central, validated configuration. Everything is optional — the bot degrades
 // gracefully when a provider or feature is not configured.
 
-import fs from 'node:fs';
 import path from 'node:path';
 import dotenv from 'dotenv';
 
@@ -72,13 +72,7 @@ function deepMerge(base, override) {
 }
 
 function readJsonIfExists(file) {
-  try {
-    if (!fs.existsSync(file)) return null;
-    return JSON.parse(fs.readFileSync(file, 'utf8'));
-  } catch (err) {
-    console.error(`⚠️  Could not parse ${file}: ${err.message}`);
-    return null;
-  }
+  return readConfigJson(file, { optional: true });
 }
 
 /**

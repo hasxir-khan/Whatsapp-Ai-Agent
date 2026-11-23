@@ -48,6 +48,7 @@ export const enums = Object.fromEntries(
     intent: 'sales support booking complaint other',
     question: 'price hours location booking delivery payment services other',
     objection: 'price trust comparison timing',
+    handoffReason: 'manual_owner_reply missing_business_fact media_review human_request handover_keyword approval_required self_harm threat sensitive_keyword confusion angry daily_cap turn_limit complaint sales discount urgent reason_not_recorded',
     accuracy:
       'priceMismatch wrongLanguage midSentenceCuts forbiddenText doubleRepliesBlocked handoffs ownerReplies botHonesty',
     sourceMetric: 'inbound leads paid',
@@ -89,6 +90,7 @@ const pick = (spec, raw = {}) =>
   Object.fromEntries(Object.entries(spec).map(([k, clean]) => [k, clean(raw?.[k])]));
 export const factTypes = {
   messages: [en('role')],
+  pausedIncoming: [],
   source: [dim('source'), en('sourceMetric')],
   agent: [dim('agent'), en('activity')],
   decision: [en('action'), en('reason')],
@@ -97,6 +99,7 @@ export const factTypes = {
   intent: [en('intent')],
   growth: [dim('agent'), en('result')],
   accuracy: [en('accuracy')],
+  handoffReason: [en('handoffReason')],
   funnel: [en('funnel')],
   question: [en('question')],
   unanswered: [en('question')],
@@ -186,7 +189,7 @@ export function cleanCurrent(raw) {
     health: pick(
       {
         lastMessage: isoTime,
-        ...stats('incidents badMac sessionReset absentMessage retryFailed outboundSent outboundDelivered unacked'),
+        ...stats('duplicateStaff staffCustomers incidents badMac sessionReset absentMessage retryFailed outboundSent outboundDelivered unacked'),
       },
       raw.health,
     ),

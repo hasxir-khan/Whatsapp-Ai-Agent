@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { readConfigJson } from '../src/config/json.js';
 // scripts/doctor.js
 // "Why isn't it working?" — checks every dependency and provider in one go.
 // Usage: npm run doctor
@@ -384,24 +385,29 @@ async function checkGeminiGeneration({ unknown, alternateStyle }) {
   }
 }
 
+async function readWorkerState() {
+  const { initDB, dbFile } = await import('../src/utils/db.js');
+  if (!fs.existsSync(dbFile())) return;
+  await initDB({ readOnly: true });
+}
+
 async function checkTeamAndCalls() {
   section('Team & calls');
 
   const team = teamMembers();
   if (team.length) {
     ok(`${team.length} teammate(s): ${team.map((m) => `${m.name} (${m.role})`).join(', ')}`);
-    const dupes = team.map((m) => m.number).filter((n, i, arr) => arr.indexOf(n) !== i);
-    if (dupes.length) {
-      bad(`duplicate team numbers: ${[...new Set(dupes)].join(', ')}`);
-      problems.push('Two teammates share a number in config/owner.json — one entry per person.');
-    }
-    if (team.some((m) => m.number === config.owner.number)) {
-      problems.push('A teammate has the owner\'s own number. Remove that entry — the owner is always authorised.');
-    }
   } else {
     warn('no teammates configured — the bot is single-user');
     notes.push('Add people to config/owner.json → owner.team, e.g. {"number":"92300…","name":"Ayesha","role":"sales"}');
   }
+
+  try { await readWorkerState(); }
+  catch { warn('Customer overlap could not be checked: database is unreadable.'); }
+  const { identityIssues } = await import('../src/services/traffic.js');
+  const { warnings, duplicateNumbers } = identityIssues();
+  for (const message of warnings) { warn(message); notes.push(message); }
+  if (duplicateNumbers) problems.push('Remove repeated team or owner numbers from owner.team.');
 
   if (!config.calls.enabled) {
     warn('missed-call rescue is off');
@@ -447,8 +453,15 @@ async function checkMedia() {
     if (!config.tts.providers.some((p) => configuredVoice(p, code)))
       warn(`missing TTS voice for ${code} — configure a matching voice or use text only`);
   }
+  try {
+    await readWorkerState();
+    const { ttsBreaker } = await import('../src/services/tts.js');
+    const b = ttsBreaker();
+    if (b.open) warn(`TTS breaker OPEN until ${new Date(b.until).toISOString()} (${b.reason}); sending text`);
+    else info(`TTS breaker closed · ${b.failures}/3 consecutive failures`);
+  } catch { warn('TTS breaker state unavailable: database is unreadable.'); }
   if (ttsEnabled()) ok(`voice replies: ${config.tts.mode} via ${config.tts.providers.join(', ')}`);
-  else warn('voice replies disabled (VOICE_REPLY_MODE=off)');
+  else warn(`voice replies unavailable (mode: ${config.tts.mode}); check provider and voice settings`);
 }
 
 async function checkMemory() {
@@ -469,6 +482,17 @@ async function checkMemory() {
 
 async function checkWhatsApp() {
   section('WhatsApp session');
+  const { readLock, pidAlive } = await import('../src/services/instanceLock.js');
+  const lock = readLock();
+  if (lock?.pid) info(`Session worker PID ${Number(lock.pid)} (${pidAlive(lock.pid) ? 'running locally' : 'not running locally'})`);
+  if (process.platform === 'win32') {
+    try {
+      const { windowsWorkers } = await import('../src/services/workerProcesses.js');
+      const { npm, workers } = windowsWorkers();
+      info(`npm wrapper PIDs: ${npm.join(', ') || 'none'} (not workers); app entrypoint PIDs: ${workers.join(', ') || 'none'}`);
+      if (workers.length > 1) warn('Multiple app entrypoints; compare their session folders and port before stopping anything.');
+    } catch { warn('Windows process inventory unavailable; compare the session lock PID in Task Manager.'); }
+  }
   const dir = config.paths.sessions;
   const files = fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.endsWith('.json')) : [];
   if (files.length) ok(`existing session (${files.length} files) — no QR needed`);
@@ -495,11 +519,7 @@ function readEnvFile(file) {
 }
 
 function readJson(file) {
-  try {
-    return JSON.parse(fs.readFileSync(file, 'utf8'));
-  } catch {
-    return null;
-  }
+  return readConfigJson(file, { optional: true });
 }
 
 function sizeOf(file) {

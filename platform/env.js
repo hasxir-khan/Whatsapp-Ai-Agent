@@ -1,3 +1,4 @@
+import { readConfigJson } from '../src/config/json.js';
 // platform/env.js
 // Settings for the customer platform. Read at call time, never captured at
 // import time, so a test (or a host that injects env late) always sees the
@@ -111,12 +112,7 @@ export function ensurePlatformDir() {
 /** The `_help` block from owner.example.json: the wizard's "fill in your own". */
 export function helpTexts() {
   const file = path.join(config.root, 'config', 'owner.example.json');
-  try {
-    const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
-    return parsed?._help || {};
-  } catch {
-    return {};
-  }
+  return readConfigJson(file, { optional: true })?._help || {};
 }
 
 export default {

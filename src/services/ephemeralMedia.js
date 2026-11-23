@@ -1,5 +1,6 @@
 // Carries the no-retry/no-store contract across sendHuman → sendReliable →
 // transport. Async-local: never disable another chat's delivery receipts.
+import { ttsPausedLine } from './ttsFailure.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 const scope = new AsyncLocalStorage();
 export const privateMedia = (fn) => scope.run(true, fn);
@@ -19,6 +20,7 @@ export function queueQuotaNotice(sock, owner, code) {
   const text = quotaNotice(code);
   return text ? queueNotice(sock, owner, text) : null;
 }
+export const queueTtsNotice = (sock, owner, reason) => queueNotice(sock, owner, ttsPausedLine(reason));
 // Private helper: only the fixed constructors above can enqueue a body.
 function queueNotice(sock, owner, text) {
   return scope.exit(async () => {

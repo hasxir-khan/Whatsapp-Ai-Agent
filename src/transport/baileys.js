@@ -1,3 +1,4 @@
+import { noteAccepted } from '../services/traffic.js';
 import { billedWorker, workerAccess } from '../services/billingLease.js';
 // src/transport/baileys.js
 // Baileys, wrapped — not rewritten.
@@ -401,6 +402,7 @@ export class BaileysTransport extends Transport {
     if (process.env.TENANT_WORKER_MODE === 'link') throw new Error('link_only_worker');
     if (!this.sock) throw new Error('baileys: not connected');
     const sent = await this.sock.sendMessage(jid, payload);
+    noteAccepted(jid, payload, sent);
     // Remember the id so `messages.update` can be matched to a recipient and a
     // send time later. The payload itself is not kept here.
     noteOutbound({ id: sent?.key?.id, jid, at: Date.now() });

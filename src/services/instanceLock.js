@@ -66,37 +66,33 @@ export function acquireSessionLock({
   dir = config.paths.sessions,
   pid = process.pid,
   now = new Date(),
-  staleMs = null,
 } = {}) {
   const file = lockPath(dir);
   if (!lockEnabled()) return { ok: true, path: file, skipped: true };
-
-  const stale = staleMs === null ? Number(process.env.SESSION_LOCK_STALE_MINUTES || 15) * 60_000 : staleMs;
-  const existing = readLock(dir);
-
-  if (existing && Number(existing.pid) !== Number(pid)) {
-    const alive = existing.host && existing.host !== os.hostname() ? true : pidAlive(existing.pid);
-    const age = existing.startedAt ? new Date(now).getTime() - new Date(existing.startedAt).getTime() : 0;
-    const staleLock = !alive || (Number.isFinite(stale) && stale > 0 && age > stale && !alive);
-    if (alive && !staleLock) {
-      return { ok: false, reason: 'in_use', holder: existing, path: file };
-    }
-  }
-
-  const record = {
-    pid: Number(pid),
-    host: os.hostname(),
-    startedAt: new Date(now).toISOString(),
-    transport: config.transport,
-  };
+  const record = { pid: Number(pid), host: os.hostname(), startedAt: now.toISOString(), transport: config.transport };
+  const claim = () => fs.writeFileSync(file, JSON.stringify(record), { flag: 'wx', mode: 0o600 });
+  const busy = () => ({ ok: false, reason: 'in_use', holder: readLock(dir), path: file });
+  const live = h => !h?.pid || h.host !== record.host || pidAlive(h.pid);
   try {
     fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(file, JSON.stringify(record));
-    return { ok: true, path: file, recovered: Boolean(existing && Number(existing.pid) !== Number(pid)) };
+    try { claim(); return { ok: true, path: file }; }
+    catch (err) { if (err.code !== 'EEXIST') throw err; }
+    const old = readLock(dir);
+    if (old?.pid === record.pid && old.host === record.host) return { ok: true, path: file };
+    if (live(old)) return busy(); // includes a partially written file
+    // Serialize stale recovery, then re-read. Never unlink a fresh contender's lock.
+    const recovery = file + '.reclaim';
+    try { fs.writeFileSync(recovery, String(pid), { flag: 'wx', mode: 0o600 }); }
+    catch (err) { if (err.code === 'EEXIST') return busy(); throw err; }
+    try {
+      const current = readLock(dir);
+      if (live(current)) return busy();
+      fs.unlinkSync(file);
+      try { claim(); } catch (err) { if (err.code === 'EEXIST') return busy(); throw err; }
+      return { ok: true, path: file, recovered: true };
+    } finally { fs.unlinkSync(recovery); }
   } catch (err) {
-    // A folder we cannot write to is not a folder we can hold a lock in; the
-    // session itself would fail a moment later anyway.
-    return { ok: false, reason: `unwritable: ${err.message}`, holder: existing, path: file };
+    return { ok: false, reason: `unwritable: ${err.code}`, holder: readLock(dir), path: file };
   }
 }
 
@@ -104,7 +100,7 @@ export function acquireSessionLock({
 export function releaseSessionLock({ dir = config.paths.sessions, pid = process.pid } = {}) {
   const existing = readLock(dir);
   if (!existing) return false;
-  if (Number(existing.pid) !== Number(pid)) return false;
+  if (existing.host !== os.hostname() || Number(existing.pid) !== Number(pid)) return false;
   try {
     fs.rmSync(lockPath(dir), { force: true });
     return true;
@@ -115,6 +111,7 @@ export function releaseSessionLock({ dir = config.paths.sessions, pid = process.
 
 /** A refusal a human can act on, printed once before we exit. */
 export function lockRefusalMessage(holder = {}, file = lockPath()) {
+  holder ||= {};
   const since = holder.startedAt ? new Date(holder.startedAt).toLocaleString('en-GB') : 'unknown time';
   return [
     '🔒 Another process is already using this WhatsApp session.',
@@ -126,7 +123,7 @@ export function lockRefusalMessage(holder = {}, file = lockPath()) {
     '',
     '   • Is the bot already running?  pm2 list · systemctl status <service>',
     '   • Stop the other one, then start this one.',
-    '   • If it crashed and left the lock behind, delete the file above.',
+    '   • Only if all workers are stopped and the lock is partial, delete the file above. Never delete credentials.',
     '   • Deliberately running two? You need two numbers, not one session.',
   ].join('\n');
 }

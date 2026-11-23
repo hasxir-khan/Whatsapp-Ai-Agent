@@ -315,6 +315,10 @@ test('30-day raw event expiry does not erase the longer plan’s safe counts, an
     ['rag_miss', privateText],
     ['reply_guard_rejected', JSON.stringify({ problems: ['price range changed ' + fakeKey] })],
     ['quote_built', privateText],
+    ['handoff', JSON.stringify({ reason: 'manual_owner_reply' })],
+    ['urgent_handoff', privateText],
+    ['traffic_out', privateText],
+    ['skipped_handoff', privateText],
   ])
     tenant.run('INSERT INTO events(type,detail,created_at) VALUES(?,?,?)', [type, detail, at]);
   tenant.logEvent('fixture_tick');
@@ -324,6 +328,41 @@ test('30-day raw event expiry does not erase the longer plan’s safe counts, an
   assert.equal(r.facts.find((f) => f.metric === 'accuracy' && f.a === 'priceMismatch').n, 1);
   assert.equal(r.facts.find((f) => f.metric === 'funnel' && f.a === 'quotes').n, 1);
   assert.equal(r.facts.find((f) => f.metric === 'unanswered').n, 1);
+  for (const reason of ['manual_owner_reply', 'urgent'])
+    assert.equal(r.facts.find(f => f.metric === 'handoffReason' && f.a === reason).n, 1);
+  assert.equal(r.facts.find(f => f.metric === 'messages' && f.a === 'assistant').n, 1);
+  assert.equal(r.facts.find(f => f.metric === 'pausedIncoming').n, 1);
+});
+
+test('wire cutover, safe reasons and roster counts reach hosted reports without exposing contacts or raw reasons', async () => {
+  const {config} = await import('../src/config/env.js');
+  const at = ms => new Date(Date.parse(from) + ms).toISOString();
+  // Today's seed has a user at t=0 and user/assistant/owner rows at or after t=1.
+  // Only the first row is historical. Do not add the newer memory rows to actual traffic.
+  tenant.setSetting('traffic_since',at(1));
+  for (const type of ['traffic_in','traffic_in','traffic_out','traffic_out','traffic_out','traffic_owner','skipped_handoff'])
+    tenant.run('INSERT INTO events(type,created_at) VALUES(?,?)', [type,at(3)]);
+  for (const reason of ['manual_owner_reply',privateText])
+    tenant.run("INSERT INTO events(type,detail,created_at) VALUES('handoff',?,?)", [JSON.stringify({reason}),at(3)]);
+  config.owner.profile.owner.team = [{number:phone},{number:'+'+phone}];
+  tenant.upsertContact(phone, {jid:phone+'@s.whatsapp.net'});
+  const clock = new Date(+now + 3000);
+  const row = reports.tenantDay(day,{zone,now:clock});
+  const json = JSON.stringify(row);
+  safe(json);
+  assert.equal(store.importReports(slug,[json],clock).imported,1);
+  const usage = view('usage',{range:'today'},clock);
+  assert.equal(usage.metrics.messages,7);
+  assert.deepEqual(Object.fromEntries(usage.tables.messageRoles.rows.map(r => [r.category,r.count])), {user:3,assistant:3,owner:1});
+  const analytics = view('analytics',{range:'today'},clock);
+  assert.deepEqual(Object.fromEntries(analytics.tables.handoffReasons.rows.map(r => [r.category,r.count])), {manual_owner_reply:1,reason_not_recorded:1});
+  assert.equal(analytics.metrics.pausedIncoming,1);
+  const health = view('health',{},clock);
+  assert.equal(health.meta.staffConflict,true);
+  assert.deepEqual([health.metrics.duplicateStaff,health.metrics.staffCustomers],[1,1]);
+  const html = await call(page + 'health',owner);
+  safe(html.raw);
+  assert.match(html.raw,/Check the team roster/);
 });
 
 test('two real tenants: usage UID and key generations cannot collide, blind signup number, operator diagnostics, deletion removes all views', async () => {

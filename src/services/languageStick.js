@@ -4,17 +4,18 @@
 // A live test showed the answer was "whichever language the last message
 // happened to look like": a customer chatting in English answered "Yes" and got
 // a Roman Urdu reply, and a forwarded PDF in Dutch moved the whole chat into
-// Dutch. The conversation has a language; a four-word-or-shorter message does
+// Dutch. The conversation has a language; a one- or two-word acknowledgement does
 // not get to change it, and neither does a document.
 //
 // This module answers one question — the dominant language of the last N
 // customer messages — and leaves the actual reply rules to `language.js`.
 
 import * as db from '../utils/db.js';
-import { detectLanguage } from './language.js';
+import { config } from '../config/env.js';
+import { detectLanguage, languageInfo, languageCode } from './language.js';
 
 /** Below this, a message is an acknowledgement, not a language sample. */
-export const MIN_WORDS = 4;
+export const MIN_WORDS = 3;
 
 const KIND_WEIGHT = {
   document: 0, // a file is not the customer talking
@@ -22,7 +23,8 @@ const KIND_WEIGHT = {
   sticker: 0,
   location: 0.5,
   contact: 0.5,
-  voice: 1,
+  voice: 0, // a transcript is never written evidence
+  audio: 0,
   video: 0.7,
   text: 1,
   '': 1,
@@ -46,7 +48,7 @@ function weightOf(code) {
  * @param {{limit?:number, windowHours?:number}} [opts]
  * @returns {{code:string, confidence:number, sample:number, script?:string}}
  */
-export function dominantLanguage(number, { limit = 8, windowHours = 72 } = {}) {
+export function dominantLanguage(number, { limit = 8, windowHours = 72, writtenOnly = false } = {}) {
   const since = Date.now() - windowHours * 3600 * 1000;
   let rows = [];
   try {
@@ -59,17 +61,18 @@ export function dominantLanguage(number, { limit = 8, windowHours = 72 } = {}) {
   let total = 0;
   let sample = 0;
 
-  for (const row of rows) {
+  for (const row of rows.reverse()) {
     if (row.role !== 'user') continue;
     if (new Date(row.created_at || 0).getTime() < since) continue;
     const kind = String(row.kind || 'text');
+    if (writtenOnly && kind !== 'text') continue;
     const kindWeight = KIND_WEIGHT[kind] ?? 1;
     if (kindWeight === 0) continue;
 
     const text = String(row.content || '');
     const meta = row.meta || {};
     const isFile = !!meta.document || /document|forwarded|file/i.test(kind);
-    if (isFile) continue;
+    if (isFile || meta.parts?.includes?.('voice')) continue;
 
     const count = words(text);
     if (count < MIN_WORDS) continue; // "Yes", "ok", "haan" never vote
@@ -134,7 +137,21 @@ export function replyLanguage(number, text = '', { kind = 'text', contact = null
     }
   }
 
-  const merged = code === own.code ? own : { ...detectLanguage(''), code };
+  if (kind === 'text' && ownWords >= MIN_WORDS && own.code !== 'unknown' && own.detectedBy !== 'fallback') {
+    code = own.code;
+    source = 'this message';
+  } else if (!trustworthy && stored && stored !== dominant.code) {
+    code = stored;
+    source = 'contact record';
+  }
+  const speech = c => c === 'roman-ur' ? 'ur' : c;
+  const languages = config.owner.profile?.business?.languages;
+  const allowed = Array.isArray(languages) ? languages.map(languageCode).map(speech) : [];
+  if (kind === 'text' && stored && allowed.includes(speech(stored)) && !allowed.includes(speech(code))) {
+    code = stored;
+    source = 'contact record';
+  }
+  const merged = code === own.code ? own : languageInfo(code, undefined, dominant.confidence, 'history');
   const sticky = source !== 'this message';
   return { ...merged, code, sticky, source, words: ownWords };
 }
@@ -156,7 +173,7 @@ export default { dominantLanguage, replyLanguage, languageLockInstruction, MIN_W
 // Roman Urdu. Only a written message gets a vote on that preference.
 export function writtenUrduStyle(number, current = '') {
   const rows = number ? db.getMessages(number, 32) : [];
-  for (const text of [current, ...rows.reverse().filter(r => r.role === 'user' && r.kind === 'text').map(r => r.content)]) {
+  for (const text of [current, ...rows.reverse().filter(r => r.role === 'user' && r.kind === 'text' && !r.meta?.parts?.includes?.('voice')).map(r => r.content)]) {
     const code = detectLanguage(text).code;
     if (code === 'ur' || code === 'roman-ur') return code;
   }

@@ -1,3 +1,4 @@
+import { readConfigJson } from '../config/json.js';
 // src/services/templates.js
 // Industry starter profiles. A template is a partial owner.json: a business
 // block, an example price list, policies, FAQs, tone, goals and escalation —
@@ -6,7 +7,6 @@
 // Templates never invent prices for the owner: the numbers are clearly
 // example starting points and the setup wizard shows them for editing.
 
-import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { FEATURE_KEYS } from './profile.js';
@@ -29,11 +29,7 @@ export const TEMPLATE_IDS = [
 ];
 
 function readJson(file) {
-  try {
-    return JSON.parse(fs.readFileSync(file, 'utf8'));
-  } catch {
-    return null;
-  }
+  return readConfigJson(file, { optional: true });
 }
 
 /** Every available template with just enough metadata to show a menu. */

@@ -1,3 +1,4 @@
+import { readConfigJson } from '../config/json.js';
 // src/services/mcpClient.js
 // MCP client support: tenant-owned external tools, treated as hostile.
 //
@@ -288,7 +289,7 @@ export function loadConfig({ force = false } = {}) {
 
   let parsed;
   try {
-    parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+    parsed = readConfigJson(file);
   } catch (err) {
     const value = { ok: false, file, servers: [], errors: [`cannot read ${path.basename(file)}: ${err.message}`], missing: false };
     state.configCache = { key: cacheKey, value };

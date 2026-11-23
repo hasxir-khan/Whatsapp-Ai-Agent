@@ -1,3 +1,4 @@
+import { readConfigJson } from '../config/json.js';
 import {workerAccess} from './billingLease.js';
 // src/services/profile.js
 // One universal business profile, readable and writable at runtime.
@@ -438,11 +439,7 @@ export function ownerFile() {
 
 /** The tenant's own overrides, exactly as stored (no defaults merged in). */
 export function readOverrides() {
-  try {
-    return JSON.parse(fs.readFileSync(ownerFile(), 'utf8'));
-  } catch {
-    return {};
-  }
+  return readConfigJson(ownerFile(), { optional: true }) ?? {};
 }
 
 function isPlainObject(v) {

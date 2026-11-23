@@ -109,7 +109,7 @@ async function callWhisper(bytes, model, language, signal) {
       text,
       language: data.language || language || 'unknown',
       duration: Number(data.duration) || 0,
-      ...(signal ? { confidence: whisperConfidence(data) } : {}),
+      confidence: whisperConfidence(data),
     };
   } catch (err) {
     logEvent('stt_request_error', null, 'failed');
