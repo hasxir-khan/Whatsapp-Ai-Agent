@@ -1,3 +1,4 @@
+import { responseState } from './respond.js';
 import { outboundWindowHours, retentionDays } from '../utils/dbPolicy.js';
 export { retentionDays };
 // src/services/privacy.js
@@ -74,7 +75,7 @@ function safeJson(text) {
  * Everything this bot holds about one number, as JSON.
  * Read-only: building an export must never change a row.
  */
-export function exportContact(rawNumber, { includeInactive = false } = {}) {
+export function exportContact(rawNumber, { includeInactive = false, now = Date.now() } = {}) {
   const include = flag => includeInactive || featureOn(flag);
   const number = normalizePhone(rawNumber);
   if (!number) return { ok: false, reason: 'invalid_number' };
@@ -152,6 +153,7 @@ export function exportContact(rawNumber, { includeInactive = false } = {}) {
       )
     : [];
 
+  const response = contact && responseState(number, now, contact);
   const payload = {
     format: 'wa-assistant-contact-export',
     version: 1,
@@ -168,7 +170,8 @@ export function exportContact(rawNumber, { includeInactive = false } = {}) {
           country: contact.country,
           currency: contact.currency,
           isBlocked: Boolean(contact.is_blocked),
-          pausedUntil: contact.bot_paused_until,
+          pausedUntil: response.pausedUntil,
+          ...(includeInactive ? { response } : {}),
           lastManualAt: contact.last_manual_at,
           notes: contact.notes,
           firstSeen: contact.first_seen,

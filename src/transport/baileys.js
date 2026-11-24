@@ -129,7 +129,7 @@ export function noteManualBacklog(msg, type, now = Date.now()) {
     !Number.isFinite(age) ||
     age < 0 ||
     (appendUpsertsEnabled() && age <= appendWindowMs()) ||
-    age >= respondPolicy().ownerSilenceHours * 3600000
+    age >= Math.max(respondPolicy().ownerSilenceHours * 60, config.behavior.handoffMinutes) * 60000
   )
     return;
   const jid = resolveJid(msg),
@@ -144,7 +144,7 @@ export function noteManualBacklog(msg, type, now = Date.now()) {
   )
     return;
   const info = describeMessage(msg);
-  if (info.kind !== 'other' && !/^\./.test(info.text || '')) recordManual(n, jid, at);
+  if (info.kind !== 'other' && !/^\./.test(info.text || '')) recordManual(n, jid, at, now);
 }
 
 export const BAILEYS_CAPABILITIES = {

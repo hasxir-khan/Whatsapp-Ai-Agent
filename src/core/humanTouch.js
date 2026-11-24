@@ -1,3 +1,4 @@
+import { responseState } from '../services/respond.js';
 // src/core/humanTouch.js
 // The small things that make a chat feel like a person, not a form.
 //
@@ -145,18 +146,18 @@ export function touchInstruction({ askBot = false } = {}) {
  * The owner sent something in this chat in the last `minutes` — or is paused
  * into a takeover. Either way the bot must not send.
  */
-export function ownerIsActive(number, { minutes = 3, since: sinceAt = null, includePause = false } = {}) {
+export function ownerIsActive(number, { minutes = 3, since: sinceAt = null, includePause = false, now = Date.now() } = {}) {
   try {
     const contact = db.getContact(number);
     // The pause is checked when a batch starts; asking about it again here would
     // also catch the pause a handoff tool sets *inside* this batch, which must
     // still send its "the owner will reply" line.
-    if (includePause && contact?.bot_paused_until && new Date(contact.bot_paused_until) > new Date()) return true;
+    if (includePause && responseState(number, now, contact).paused) return true;
     const rows = db.getMessages(number, 8) || [];
     // "Active" means the owner wrote *after* the message we are answering (or,
     // without one, in the last few minutes). An owner who replied, handed the
     // chat back and then received a new message is not in the way.
-    const since = Number(sinceAt) || Date.now() - minutes * 60_000;
+    const since = Number(sinceAt) || Number(now) - minutes * 60_000;
     return rows.some((r) => {
       // Only a real owner turn counts. `meta.handoff` marks a *customer*
       // message that arrived while the owner had the chat, and is not the owner

@@ -4,6 +4,8 @@
 // must expose a port anyway (Railway/Render health checks).
 
 import http from 'node:http';
+import { responseState } from './services/respond.js';
+import { readUploadBody } from './utils/readUploadBody.js';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 import QRCode from 'qrcode';
@@ -11,7 +13,7 @@ import { config, teamMembers } from './config/env.js';
 import { botState, uptimeMinutes } from './state.js';
 import { healthSnapshot } from './services/health.js';
 import {
-  dbStats, recentEvents, getUsage, getSetting, getContact,
+  all, dbStats, recentEvents, getUsage, getSetting, getContact,
   teamWorkload, recentCalls, callsToday,
 } from './utils/db.js';
 import { outboxStatus } from './services/outbox.js';
@@ -41,12 +43,18 @@ import {
   clientIp, audit, recentAudit, issueSession, parseCookies, COOKIE, CSRF_COOKIE,
   safeEqual, validSlug, listTenants, describeTenant, createTenantFromPanel, deleteTenantFromPanel,
   readTenantProfile, writeTenantProfile, setTenantKeys, probeKey, saveUpload, ingestUpload,
-  startTenant, stopTenant, restartTenant, qrForTenant, tenantKeyFor, indexImagesFor, UPLOAD_MAX_BYTES, adminHooks,
+  startTenant, stopTenant, restartTenant, qrForTenant, tenantKeyFor, indexImagesFor, tenantImportBudget, adminHooks,
 } from './services/adminPanel.js';
 
 const esc = (v) =>
   String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
+// Authenticated status only. Do not copy message content to the dashboard.
+export function chatResponseStatus(now = new Date()) {
+  return all(`SELECT * FROM contacts WHERE category IS NOT 'forgotten' AND
+    (last_manual_at IS NOT NULL OR reply_mark IS NOT NULL OR bot_paused_until IS NOT NULL) ORDER BY MAX(COALESCE(last_manual_at,''), COALESCE(reply_mark_at,''), COALESCE(last_seen,'')) DESC LIMIT 40`)
+    .map(row => ({ number: row.number, ...responseState(row.number, now, row) }));
+}
 function buildStatus() {
   const stats = dbStats();
   const llm = llmStatus();
@@ -77,6 +85,7 @@ function buildStatus() {
     // Same report `.accuracy` texts and /api/accuracy serves.
     accuracy: accuracyModule.accuracyReport({ days: 7 }),
     stats,
+    handoffs: chatResponseStatus(),
     features: {
       llm: llm.providers,
       vision: vision.providers,
@@ -318,6 +327,10 @@ function page(data) {
     </div>
   </div>
 
+  <div class="card" style="margin-bottom:14px;">
+    <h2>Recent chat hand-offs</h2>
+    <table>${data.handoffs.map(h => `<tr><td>+${esc(h.number)}</td><td>${esc(h.pauseNote)}</td></tr>`).join('') || '<tr><td>No hand-offs yet.</td></tr>'}</table>
+  </div>
   ${growthSection(data.growth)}
   ${accuracySection(data.accuracy)}
 
@@ -607,6 +620,27 @@ async function readJsonBody(req, limit = 16 * 1024) {
   });
 }
 
+// The browser sends a file as bytes; older panel clients can still send JSON.
+// Both the encoded body and the resulting file have a ceiling.
+async function readAdminUpload(req, bytes, binary) {
+  const encodedLimit = Math.ceil(bytes / 3) * 4;
+  const raw = await readUploadBody(req, { limit: binary ? bytes : encodedLimit + 2048 });
+  if (!raw.ok) return raw;
+  if (binary) return { ok: true, body: { bytes: raw.buffer, name: req.headers['x-file-name'] } };
+  let body;
+  try {
+    body = JSON.parse(raw.buffer.toString('utf8'));
+  } catch {
+    /* invalid below */
+  }
+  if (typeof body?.contentBase64 !== 'string') return { ok: false, status: 400, error: 'bad_base64' };
+  if (body.contentBase64.length > encodedLimit) return { ok: false, status: 413, error: 'too_large' };
+  return {
+    ok: true,
+    body: { name: body.name, csrf: body.csrf, bytes: Buffer.from(body.contentBase64, 'base64') },
+  };
+}
+
 /** JSON helper: one shape for every inbox response, including failures. */
 function sendJson(res, status, body) {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
@@ -738,22 +772,33 @@ export async function handleAdminRoute(req, res, url) {
     return true;
   }
 
+  const respond = (status, payload) => {
+    adminJson(res, status, payload, secure);
+    return true;
+  };
+
   const mutating = method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE';
   let body = null;
   if (mutating) {
-    const limit = pathname.endsWith('/knowledge') ? Math.ceil(UPLOAD_MAX_BYTES / 3) * 4 + 2048 : 64 * 1024;
-    body = await readJsonBody(req, limit);
+    const upload = method === 'POST' && pathname.match(/^\/api\/admin\/tenants\/([a-z0-9-]+)\/knowledge$/);
+    if (upload && validSlug(upload[1])) {
+      const limited = rateLimit(`upload:${ip}`, LIMITS.upload);
+      if (!limited.ok) return respond(429, { error:'rate_limited', retryAfter:limited.retryAfter });
+      const binary = req.headers?.['content-type'] === 'application/octet-stream';
+      if (binary && !csrfOk(req, auth)) return respond(403, { error:'csrf_failed' });
+      let budget;
+      try { budget = tenantImportBudget(upload[1]); }
+      catch (err) { return respond(err.message === 'not_found' ? 404 : 400, { error:err.message }); }
+      const read = await readAdminUpload(req, budget.bytes, binary);
+      if (!read.ok) return respond(read.status, { error:read.error });
+      body = read.body;
+    } else body = await readJsonBody(req, 64 * 1024);
     if (!csrfOk(req, auth, body)) {
       audit('csrf_rejected', { ip, detail: pathname, ok: false });
       adminJson(res, 403, { error: 'csrf_failed' }, secure);
       return true;
     }
   }
-
-  const respond = (status, payload) => {
-    adminJson(res, status, payload, secure);
-    return true;
-  };
 
   if (pathname === '/api/admin/session' && method === 'GET') {
     return respond(200, { ok: true, via: auth.via, csrf: auth.csrf || null, tenant: config.tenant.slug });
@@ -847,7 +892,7 @@ export async function handleAdminRoute(req, res, url) {
   if (action === 'profile' && method === 'GET') {
     try {
       const profile = readTenantProfile(slug);
-      return respond(200, { ok: true, profile });
+      return respond(200, { ok: true, profile, importBudget: tenantImportBudget(slug) });
     } catch (err) {
       return respond(404, { error: err.message });
     }
@@ -860,7 +905,7 @@ export async function handleAdminRoute(req, res, url) {
       return respond(400, { error: 'invalid_profile', errors: result.errors });
     }
     audit('profile_saved', { slug, ip, detail: { bytes: result.bytes } });
-    return respond(200, { ok: true, reloaded: result.reloaded, warnings: result.warnings });
+    return respond(200, { ok: true, reloaded: result.reloaded, warnings: result.warnings, importBudget:tenantImportBudget(slug) });
   }
 
   if (action === 'agents' && method === 'GET') {
@@ -956,22 +1001,17 @@ export async function handleAdminRoute(req, res, url) {
   }
 
   if (action === 'knowledge' && method === 'POST') {
-    const limit = rateLimit(`upload:${ip}`, LIMITS.upload);
-    if (!limit.ok) return respond(429, { error: 'rate_limited', retryAfter: limit.retryAfter });
-    let buffer;
-    try {
-      const encoded = String(body?.contentBase64 || '');
-      if (encoded.length > Math.ceil(UPLOAD_MAX_BYTES / 3) * 4) return respond(413, {error:'too_large'});
-      buffer = Buffer.from(encoded, 'base64');
-    } catch {
-      return respond(400, { error: 'bad_base64' });
-    }
-    const saved = saveUpload(slug, { name: body?.name, buffer });
+    const saved = saveUpload(slug, { name: body?.name, buffer: body?.bytes });
     if (!saved.ok) {
       audit('upload_rejected', { slug, ip, detail: saved.reason, ok: false });
-      return respond(400, saved);
+      return respond(saved.reason === 'too_large' ? 413 : 400, saved);
     }
-    const ingested = await ingestUpload(slug, saved.file);
+    let ingested;
+    try { ingested = await ingestUpload(slug, saved.file); } catch (err) { ingested = {ok:false, reason:err.message}; }
+    if (!ingested.ok) {
+      audit('upload_rejected', { slug, ip, detail:'ingest_failed', ok:false });
+      return respond(400, { error: ingested.reason || 'ingest_failed' });
+    }
     audit('knowledge_upload', { slug, ip, detail: { name: saved.name, bytes: saved.bytes, chunks: ingested.chunks ?? null } });
     return respond(200, { ok: true, saved: { name: saved.name, bytes: saved.bytes, type: saved.type }, ingested });
   }

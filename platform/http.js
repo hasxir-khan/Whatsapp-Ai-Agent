@@ -1,4 +1,8 @@
+import { readUploadBody } from '../src/utils/readUploadBody.js';
 import { DOCUMENT_BYTES } from '../src/config/documentBudget.js';
+
+// No caller gets an owner budget implicitly. The authenticated wizard passes its tenant's limit.
+export const readRawBody = (req, options = {}) => readUploadBody(req, { limit: DOCUMENT_BYTES, ...options });
 // platform/http.js
 // Small HTTP helpers, so no route handler has to remember the boring rules:
 // JSON in with a size limit, JSON out with `no-store`, cookies the way the rest
@@ -98,33 +102,6 @@ export function readJsonBody(req, { limit = JSON_LIMIT, timeoutMs = 10000 } = {}
         finish({ ok: false, error: 'bad_json', status: 400 });
       }
     });
-    req.on('error', () => finish({ ok: false, error: 'read_failed', status: 400 }));
-  });
-}
-
-/** Raw bytes, for an uploaded document. Same size ceiling as the admin panel. */
-export function readRawBody(req, { limit = DOCUMENT_BYTES, timeoutMs = 30000 } = {}) {
-  return new Promise((resolve) => {
-    const chunks = [];
-    let size = 0;
-    let done = false;
-    const finish = (value) => {
-      if (done) return;
-      done = true;
-      clearTimeout(timer);
-      resolve(value);
-    };
-    const timer = setTimeout(() => finish({ ok: false, error: 'timeout', status: 408 }), timeoutMs);
-    timer.unref?.();
-    req.on('data', (chunk) => {
-      size += chunk.length;
-      if (size > limit) {
-        finish({ ok: false, error: 'too_large', status: 413 });
-        return;
-      }
-      chunks.push(chunk);
-    });
-    req.on('end', () => finish({ ok: true, buffer: Buffer.concat(chunks) }));
     req.on('error', () => finish({ ok: false, error: 'read_failed', status: 400 }));
   });
 }

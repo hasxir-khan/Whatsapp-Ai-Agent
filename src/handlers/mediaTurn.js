@@ -137,7 +137,7 @@ export async function handleMediaTurn({ sock, jid, number, items, contact, ctx, 
   const gate = adapters.gate || providerGate();
   const sendOwner = (text) => tell(sock, config.owner.jid, { text }, noteSent);
   const permitted = () =>
-    !responseDenial(number, ctx.clock?.() ?? Date.now()) && !ownerIsActive(number, { since: ctx.receivedAt, includePause: true }) &&
+    !responseDenial(number, ctx.clock?.() ?? Date.now()) && !ownerIsActive(number, { since: ctx.ownerSince ?? ctx.receivedAt, includePause: true, now: ctx.clock?.() ?? Date.now() }) &&
     (lineKey === 'stop' || !db.isOptedOut(number));
   // A customer can have sent a clip plus a separate note. Interpret the
   // protected items, but produce just one logical reply to the batch.

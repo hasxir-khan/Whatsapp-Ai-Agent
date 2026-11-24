@@ -118,7 +118,7 @@
     list.innerHTML = chats.map((c) => `
       <div class="chat ${current === c.number ? 'active' : ''}" data-n="${esc(c.number)}">
         <div class="who">
-          <div class="name">${esc(c.label)} ${c.paused ? '<span class="tagp">you</span>' : ''} ${c.blocked ? '<span class="tagp">blocked</span>' : ''}</div>
+          <div class="name">${esc(c.label)} ${c.paused ? '<span class="tagp">quiet</span>' : ''} ${c.blocked ? '<span class="tagp">blocked</span>' : ''}</div>
           <div class="prev">${c.agent ? `<span class="tagp">${esc(c.agent.name)}</span> ` : ''}${esc(c.preview)}</div>
         </div>
         <div class="meta"><span>${esc(ago(c.lastAt))}</span>${c.unread ? `<span class="badge">${c.unread}</span>` : ''}</div>
@@ -242,17 +242,23 @@
     }
   }
 
+  function renderContact(c) {
+    if (!c || current !== c.number) return;
+    $('who').textContent = c.label;
+    $('sub').textContent = '+' + c.number + ' · ' + c.stage + ' · ' + c.pauseNote;
+    $('takeover').textContent = !c.paused ? 'Take over' : c.canRelease ? 'Release pause' : 'Protected';
+    $('takeover').dataset.paused = c.paused ? '1' : '';
+    $('takeover').disabled = c.paused && !c.canRelease;
+  }
+
   async function open(number) {
     current = number;
     lastId = 0;
     document.body.classList.add('reading');
     $('back').style.display = 'inline-block';
     const t = await api('/api/inbox/' + encodeURIComponent(number));
-    if (!t.contact) return;
-    $('who').textContent = t.contact.label;
-    $('sub').textContent = '+' + t.contact.number + ' · ' + t.contact.stage + (t.contact.paused ? ' · bot is quiet' : ' · bot is answering');
-    $('takeover').textContent = t.contact.paused ? 'Release to bot' : 'Take over';
-    $('takeover').dataset.paused = t.contact.paused ? '1' : '';
+    if (!t.contact || current !== number) return;
+    renderContact(t.contact);
     renderCrm(t.crm);
     renderSuggestion(t.suggestion);
     renderMsgs(t.messages, false);
@@ -265,8 +271,10 @@
       await loadChats();
       loadSources();
       $('live').classList.add('on');
-      if (current && lastId) {
+      if (current) {
         const t = await api('/api/inbox/' + encodeURIComponent(current) + '?after=' + lastId);
+        if (current !== t.contact?.number) return;
+        renderContact(t.contact);
         if (t.messages && t.messages.length) {
           renderMsgs(t.messages, true);
           lastId = t.messages[t.messages.length - 1].id;
@@ -293,9 +301,9 @@
       const data = await r.json().catch(() => ({}));
       if (!r.ok) { $('note').textContent = 'Not sent: ' + (data.reason || data.error || r.status); return; }
       box.value = '';
-      $('note').textContent = 'Sent. The bot is quiet in this chat' + (data.handoff ? ' for ' + data.handoff.minutes + ' min' : '') + '.';
-      $('takeover').textContent = 'Release to bot';
+      $('note').textContent = 'Sent. ' + data.handoff.pauseNote;
       const t = await api('/api/inbox/' + encodeURIComponent(current) + '?after=' + lastId);
+      renderContact(t.contact);
       if (t.messages && t.messages.length) { renderMsgs(t.messages, true); lastId = t.messages[t.messages.length - 1].id; }
     } catch (e) {
       $('note').textContent = 'Not sent: ' + e.message;
@@ -310,7 +318,7 @@
     const paused = $('takeover').dataset.paused === '1';
     const r = await fetch(q('/api/inbox/' + encodeURIComponent(current) + '/' + (paused ? 'release' : 'takeover')), { method: 'POST' });
     const d = await r.json().catch(() => ({}));
-    if (r.ok) { $('takeover').textContent = paused ? 'Take over' : 'Release to bot'; $('takeover').dataset.paused = paused ? '' : '1'; $('note').textContent = paused ? 'Bot is answering again.' : 'Bot is quiet here' + (d.minutes ? ' for ' + d.minutes + ' min' : '') + '.'; }
+    if (r.ok) { $('note').textContent = d.pauseNote; await open(current); }
     else $('note').textContent = 'Could not change: ' + (d.reason || r.status);
   };
 

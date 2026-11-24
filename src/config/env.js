@@ -453,7 +453,7 @@ export const config = {
 
   behavior: {
     debounceMs: toInt(process.env.DEBOUNCE_MS, 2200),
-    handoffMinutes: toInt(process.env.HANDOFF_MINUTES, 45),
+    handoffMinutes: Math.max(1, toInt(process.env.HANDOFF_MINUTES, 45)),
     typingSpeedCharsPerSec: toNum(process.env.TYPING_CPS, 11),
     minDelayMs: toInt(process.env.MIN_DELAY_MS, 900),
     maxDelayMs: toInt(process.env.MAX_DELAY_MS, 9000),

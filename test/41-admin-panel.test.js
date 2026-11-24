@@ -12,6 +12,7 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { menuPdf, storedLastPage } from './fixtures/menu.js';
 import { isolate } from './helpers.js';
 
 let envModule = null;
@@ -66,7 +67,7 @@ const admin = await import('../src/services/adminPanel.js');
 const { handleAdminRoute, adminPage } = server;
 
 // ── a fake req/res, so none of this needs a port ─────────────
-function fakeReqRes({ method = 'GET', url = '/api/admin/tenants', headers = {}, body = null } = {}) {
+function fakeReqRes({ method = 'GET', url = '/api/admin/tenants', headers = {}, body = null, raw = null } = {}) {
   const req = new EventEmitter();
   req.method = method;
   req.url = url;
@@ -86,7 +87,8 @@ function fakeReqRes({ method = 'GET', url = '/api/admin/tenants', headers = {}, 
     },
   };
   process.nextTick(() => {
-    if (body !== null) req.emit('data', Buffer.from(JSON.stringify(body)));
+    if (raw) { for (let i=0; i<raw.length; i+=65536) req.emit('data', raw.subarray(i,i+65536)); }
+    else if (body !== null) req.emit('data', Buffer.from(JSON.stringify(body)));
     req.emit('end');
   });
   return { req, res };
@@ -321,10 +323,10 @@ test('uploads are limited by type and by size', () => {
   assert.equal(exe.ok, false);
   assert.equal(exe.reason, 'type_not_allowed');
 
-  const big = admin.saveUpload('csrf-co', { name: 'big.txt', buffer: Buffer.alloc(admin.UPLOAD_MAX_BYTES + 1, 65) });
+  const big = admin.saveUpload('csrf-co', { name: 'big.txt', buffer: Buffer.alloc(admin.tenantImportBudget('csrf-co').bytes + 1, 65) });
   assert.equal(big.ok, false);
   assert.equal(big.reason, 'too_large');
-  assert.equal(admin.UPLOAD_MAX_BYTES, 4 * 1024 * 1024);
+  assert.equal(admin.tenantImportBudget('csrf-co').bytes, 16 * 1024 * 1024);
 
   const empty = admin.saveUpload('csrf-co', { name: 'empty.txt', buffer: Buffer.alloc(0) });
   assert.equal(empty.ok, false);
@@ -563,6 +565,43 @@ test('a text file goes through the learn pipeline and reports chunks', async () 
   assert.equal(res.body.saved.name, 'delivery.txt');
   assert.ok(res.body.saved.bytes > 0);
   assert.equal(typeof res.body.ingested.chunks, 'number');
+});
+
+test('the panel learns all 30 menu pages; byte, body and page caps come from the destination tenant', async () => {
+  const slug = 'csrf-co',
+    url = `/api/admin/tenants/${slug}/knowledge`;
+  const opts = {
+    method: 'POST',
+    url,
+    headers: { ...auth, 'content-type': 'application/octet-stream', 'x-file-name': 'menu.pdf' },
+  };
+  const padded = await menuPdf({ padded: true }); // valid PDF, just over the *chat* byte cap
+  const learned = await call({ ...opts, raw: padded });
+  assert.equal(learned.status, 200, learned.raw);
+  assert.ok(learned.body.ingested.chunks >= 30);
+  assert.match(await storedLastPage(path.join(tenantsDir, slug, 'data', 'assistant.db')), /SKU-30-18/);
+  const profile = admin.readTenantProfile(slug);
+  try {
+    const budget = { maxMiB: 1, maxPages: 29 };
+    admin.writeTenantProfile(slug, {
+      ...profile,
+      business: { ...profile.business, knowledgeImport: budget },
+    });
+    assert.equal((await call({ ...opts, raw: padded })).status, 413);
+    const legacy = await call({
+      method: 'POST',
+      url,
+      headers: { ...auth, ...json({}) },
+      body: { name: 'large.txt', contentBase64: Buffer.alloc(1048577).toString('base64') },
+    });
+    assert.equal(legacy.status, 413); // padded base64 can have identical encoded length; check decoded size too
+    assert.equal(admin.saveUpload(slug, { name: 'large.pdf', buffer: padded }).reason, 'too_large');
+    const pages = await call({ ...opts, raw: await menuPdf() });
+    assert.equal(pages.status, 400);
+    assert.equal(pages.body.error, 'page_limit');
+  } finally {
+    admin.writeTenantProfile(slug, profile);
+  }
 });
 
 test('the upload route refuses a disallowed type with a reason', async () => {

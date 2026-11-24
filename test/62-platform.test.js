@@ -14,6 +14,7 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { menuPdf, storedLastPage } from './fixtures/menu.js';
 import { isolate } from './helpers.js';
 
 const dataDir = isolate('platform');
@@ -673,15 +674,31 @@ test('wizard documents go through the existing upload and learn rules', async ()
   const created = await provisionFor(auth, { name: 'Docs Cafe', number: '923001112261' });
   const slug = created.body.slug;
 
-  wizard.setWizardHooks({ ingest: async () => ({ ok: true, mode: 'inline', chunks: 3, chars: 900 }) });
+  wizard.resetWizardHooks(); // real tenant learner, not a successful upload stub
   const upload = await call({
     method: 'POST',
     url: `/api/platform/tenants/${slug}/documents`,
-    headers: { ...authed(auth), 'x-file-name': 'menu.txt' },
-    raw: 'Flat white 450\nLatte 480\n',
+    headers: { ...authed(auth), 'x-file-name': 'menu.pdf' },
+    raw: await menuPdf({ padded: true }),
   });
   assert.equal(upload.status, 200, upload.raw);
-  assert.equal(upload.body.document.name, 'menu.txt');
+  assert.equal(upload.body.document.name, 'menu.pdf');
+  assert.ok(upload.body.document.chunks >= 30);
+  assert.match(await storedLastPage(path.join(tenantsDir, slug, 'data', 'assistant.db')), /SKU-30-18/);
+  const prof = adminPanel.readTenantProfile(slug);
+  adminPanel.writeTenantProfile(slug, {
+    ...prof,
+    business: { ...prof.business, knowledgeImport: { maxMiB: 1, maxPages: 29 } },
+  });
+  const capped = (raw) =>
+    call({
+      method: 'POST',
+      url: `/api/platform/tenants/${slug}/documents`,
+      headers: { ...authed(auth), 'x-file-name': 'menu.pdf' },
+      raw,
+    });
+  assert.equal((await capped(Buffer.alloc(1048577))).status, 413);
+  assert.equal((await capped(await menuPdf())).body.error, 'page_limit');
   assert.equal(upload.body.documents, 1);
 
   const blocked = await call({

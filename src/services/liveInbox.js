@@ -13,7 +13,7 @@
 //   • everything degrades honestly. No transport in this process means the
 //     reply is refused with a reason, not silently dropped.
 
-import { recordManual, sendAsOwner, rosterDenial, respondPolicy, manualSilenceUntil } from './respond.js';
+import { recordManual, sendAsOwner, rosterDenial, responseState, releaseResponse } from './respond.js';
 import { noteSent, traffic } from './traffic.js';
 import { config, normalizePhone } from '../config/env.js';
 import { featureOn, business } from './profile.js';
@@ -34,11 +34,6 @@ function iso(d = new Date()) {
   return d.toISOString();
 }
 
-function pausedUntil(contact, now = new Date()) {
-  const until = Math.max(Date.parse(contact.bot_paused_until) || 0, manualSilenceUntil(contact) || 0);
-  return until > +now ? new Date(until).toISOString() : null;
-}
-
 /**
  * The chat list: one row per contact who has ever said something, newest
  * activity first. "unread" is not a flag we maintain — it is "the customer
@@ -46,8 +41,7 @@ function pausedUntil(contact, now = new Date()) {
  */
 export function inboxChats({ limit = 40, now = new Date() } = {}) {
   const rows = all(
-    `SELECT c.number, c.name, c.push_name, c.category, c.stage, c.assigned_to,
-            c.bot_paused_until, c.last_manual_at, c.is_blocked, c.last_seen,
+    `SELECT c.*,
             (SELECT m.id         FROM messages m WHERE m.number = c.number ORDER BY m.id DESC LIMIT 1) AS last_id,
             (SELECT m.content    FROM messages m WHERE m.number = c.number ORDER BY m.id DESC LIMIT 1) AS last_text,
             (SELECT m.role       FROM messages m WHERE m.number = c.number ORDER BY m.id DESC LIMIT 1) AS last_role,
@@ -59,8 +53,9 @@ export function inboxChats({ limit = 40, now = new Date() } = {}) {
                                        WHERE x.number = c.number AND x.role IN ('assistant','owner')), 0)
             ) AS unread
        FROM contacts c
-      WHERE last_id IS NOT NULL
-      ORDER BY last_at DESC, last_id DESC
+      WHERE c.category IS NOT 'forgotten' AND
+        (last_id IS NOT NULL OR c.last_manual_at IS NOT NULL OR c.reply_mark IS NOT NULL OR c.bot_paused_until IS NOT NULL)
+      ORDER BY MAX(COALESCE(last_at,''), COALESCE(c.last_manual_at,''), COALESCE(c.reply_mark_at,'')) DESC, last_id DESC
       LIMIT ?`,
     [Math.max(1, Math.min(200, Number(limit) || 40))]
   );
@@ -87,14 +82,13 @@ export function inboxChats({ limit = 40, now = new Date() } = {}) {
     category: r.category || 'new',
     stage: r.stage || 'new',
     assignedTo: r.assigned_to || null,
-    paused: !!pausedUntil(r, now),
-    pausedUntil: pausedUntil(r, now),
+    ...responseState(r.number, now, r),
     blocked: !!r.is_blocked,
     lastId: r.last_id,
     lastRole: r.last_role,
     lastKind: r.last_kind,
     lastAt: r.last_at,
-    preview: previewOf(r.last_role, r.last_kind, r.last_text),
+    preview: r.last_id ? previewOf(r.last_role, r.last_kind, r.last_text) : 'No stored message',
     unread: Number(r.unread) || 0,
     awaitingUs: r.last_role === 'user',
     ...(agentsEnabled()
@@ -129,7 +123,7 @@ function trailingFromCustomer(messages = []) {
 }
 
 /** One conversation. `after` returns only newer rows, for live updates. */
-export function inboxThread(number, { limit = 60, before = null, after = null } = {}) {
+export function inboxThread(number, { limit = 60, before = null, after = null, now = new Date() } = {}) {
   const num = String(number || '').replace(/\D/g, '');
   if (!num) return { contact: null, messages: [], hasMore: false };
 
@@ -171,8 +165,7 @@ export function inboxThread(number, { limit = 60, before = null, after = null } 
       label: contact.name || contact.push_name || `+${num}`,
       stage: contact.stage || 'new',
       category: contact.category || 'new',
-      paused: !!pausedUntil(contact),
-      pausedUntil: pausedUntil(contact),
+      ...responseState(num, now, contact),
       blocked: !!contact.is_blocked,
       assignedTo: contact.assigned_to || null,
       unread: trailingFromCustomer(messages),
@@ -258,24 +251,25 @@ export function inboxTakeover(number, { minutes = null, now = new Date() } = {})
   const until = iso(new Date(now.getTime() + wait * 60000));
   setContactPaused(num, until);
   logEvent('inbox_takeover', num, { minutes: wait });
-  return { ok: true, minutes: wait, until };
+  const state = responseState(num, now);
+  return { ok: true, ...state, minutes: state.pausedUntil ? Math.ceil((Date.parse(state.pausedUntil) - now) / 60000) : null, until: state.pausedUntil };
 }
 
-export function inboxRelease(number) {
+export function inboxRelease(number, { now = new Date() } = {}) {
   const num = String(number || '').replace(/\D/g, '');
   if (!num) return { ok: false, reason: 'no_number' };
-  setContactPaused(num, null);
+  const state = releaseResponse(num, now);
   logEvent('inbox_release', num);
-  return { ok: true };
+  return { ok: true, ...state };
 }
 
 /**
  * The owner answering from the browser. Deliberately the same three steps as
  * replying from his phone: send, record, step back.
  *
- * @param {{number:string, text:string, transport?:object, now?:Date, pause?:boolean}} opts
+ * @param {{number:string, text:string, transport?:object, now?:Date}} opts
  */
-export async function inboxReply({ number, text, transport = null, now = new Date(), pause = true } = {}) {
+export async function inboxReply({ number, text, transport = null, now = new Date() } = {}) {
   if (!liveInboxEnabled()) return { ok: false, status: 404, reason: 'disabled' };
 
   const num = normalizePhone(number);
@@ -308,9 +302,9 @@ export async function inboxReply({ number, text, transport = null, now = new Dat
   recordManual(num, jid, now);
   if (!rosterDenial(num)) traffic('traffic_owner', num, 'text');
   if (!rosterDenial(num)) saveMessage(num, 'owner', body, 'text', { via: 'inbox' }, now);
-  let handoff = null;
-  if (pause) handoff = inboxTakeover(num, { now, minutes:Math.min(config.behavior.handoffMinutes, respondPolicy().ownerSilenceHours * 60) });
-  logEvent('inbox_reply', num, { chars: body.length, handoff: handoff?.minutes ?? null });
+  const state = responseState(num, now);
+  const handoff = { ...state, until: state.pausedUntil, minutes: state.pausedUntil ? Math.ceil((Date.parse(state.pausedUntil) - now) / 60000) : null };
+  logEvent('inbox_reply', num, { chars: body.length, handoff: handoff.minutes });
 
   return { ok: true, status: 200, handoff, sentAt: iso(now) };
 }

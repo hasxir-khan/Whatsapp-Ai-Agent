@@ -1,5 +1,5 @@
 import { wireTransport, withReplyTurn, blockExtra, turnClaimed } from '../services/replyDelivery.js';
-import { contactNumber, responseDenial, rosterDenial, recordManual, respondPolicy } from '../services/respond.js';
+import { contactNumber, responseDenial, rosterDenial, recordManual, responseState } from '../services/respond.js';
 import { queueTtsNotice } from '../services/ephemeralMedia.js';
 import { staff, testActive, testCommand } from '../services/customerTest.js';
 import { traffic, ownEcho, asTestCustomer, knownWireId, seenSendId, noteSent } from '../services/traffic.js';
@@ -106,9 +106,6 @@ function track(set, id) {
 
 export { noteSent };
 
-const isPaused = (contact, now = new Date()) =>
-  !!(contact?.bot_paused_until && new Date(contact.bot_paused_until) > now);
-
 // ════════════════════════════════════════════════════════════
 // The clock
 // ════════════════════════════════════════════════════════════
@@ -190,7 +187,28 @@ async function dispatchIncoming(transport, incoming, clock, testing, command) {
     )
       return;
     const customer = (testing && !command) || (!incoming.fromMe && !staff(number));
-    if (customer && (responseDenial(number, clock()) || turnClaimed())) return;
+    const turnAt = new Date(Math.min(+clock(), Date.parse(incoming.timestamp) || +clock())).toISOString();
+    if (customer) {
+      if (turnClaimed()) return;
+      const denial = responseDenial(number, clock());
+      if (denial) {
+        // An explicit .pause still listens to written customer messages. A
+        // personal/manual/roster hold never stores the text or opens the media.
+        if (denial === 'paused') {
+          db.noteFirstTurn(number, 'user', turnAt);
+          const said = (info.text || info.caption || '').trim();
+          if (said && detectOptOut(said)) {
+            recordOptOut(number);
+            cancelFollowUpDrafts(number, 'opted_out');
+          }
+          if (said && workerAccess(clock())?.canRun !== false)
+            memory.saveUserTurn(number, said, info.kind, { lang: detectLanguage(said).code, handoff: true });
+          traffic('traffic_in', number, info.kind);
+          db.logEvent('skipped_handoff', number);
+        }
+        return;
+      }
+    }
     if (!incoming.fromMe && !customer && number !== config.owner.number && responseDenial(number, clock()))
       return;
     // A real manual turn must start the silence window even if the worker's
@@ -204,6 +222,11 @@ async function dispatchIncoming(transport, incoming, clock, testing, command) {
     if (lease) {
       const stop = customer && detectOptOut(info.text || info.caption || '');
       if (!lease.canRun || (customer && !stop && (!admit('chat', 1, number, clock()) || (info.kind === 'video' && !admit('video', 1, '', clock()))))) {
+        if (customer) {
+          if (!db.getContact(number)) db.upsertContact(number, { jid, firstNoticeLanguage: firstNoticeLanguage(info.text || info.caption) });
+          db.noteFirstTurn(number, 'user', turnAt);
+          db.saveDB();
+        }
         if (stop) recordOptOut(number);
         else if (customer) await handover(transport, jid, number, clock());
         return;
@@ -223,7 +246,7 @@ async function dispatchIncoming(transport, incoming, clock, testing, command) {
 
     if (!testing && number === config.owner.number) {
       // Message to yourself from another device
-      if (isCommand(info.text)) return await runCommand(transport, config.owner.jid, info.text, number);
+      if (isCommand(info.text)) return await runCommand(transport, config.owner.jid, info.text, number, clock);
       return;
     }
 
@@ -267,6 +290,10 @@ async function dispatchIncoming(transport, incoming, clock, testing, command) {
       increment_messages: true,
     });
 
+    if (!contact.first_turn_at || turnAt < contact.first_turn_at) {
+      db.noteFirstTurn(number, 'user', turnAt);
+      db.saveDB();
+    }
     if (contact?.is_blocked) return;
     if (db.getSetting('bot_enabled', true) !== true) return;
 
@@ -402,18 +429,6 @@ async function dispatchIncoming(transport, incoming, clock, testing, command) {
       }
     }
 
-    if (isPaused(contact, clock())) {
-      // The owner is handling this chat. Stay out of it, but keep listening so
-      // the memory is complete when the bot takes over again.
-      db.logEvent('skipped_handoff', number, contact.bot_paused_until);
-      const said = (info.text || info.caption || '').trim();
-      if (said) {
-        memory.saveUserTurn(number, said, info.kind, { lang: detectLanguage(said).code, handoff: true });
-        memory.summarizeIfNeeded(number).catch(() => {});
-      }
-      return;
-    }
-
     // ── scam filter (never blocks normal clients) ──────────
     const spam = spamAnalyze(number, info.text || info.caption || '');
     if (spam.action === 'block') {
@@ -464,7 +479,7 @@ async function dispatchIncoming(transport, incoming, clock, testing, command) {
       db.logEvent('new_contact', number, { country: geo.country });
     }
 
-    enqueue(transport, jid, number, { incoming, receivedAt: timeline.received(number).receivedAt }, clock);
+    enqueue(transport, jid, number, { incoming, policyReceivedAt: +clock(), receivedAt: timeline.received(number).receivedAt }, clock);
 }
 
 // ════════════════════════════════════════════════════════════
@@ -516,16 +531,16 @@ async function handleOwnerSide(sock, { jid, number, info, incoming, clock = real
   if (!['text','image','audio','voice','document','video','sticker','location','contact'].includes(info.kind)) return;
   if (db.isForgotten(number)) return;
   const at = new Date(Math.min(+clock(), Date.parse(incoming.timestamp) || +clock()));
-  if (+clock() - at >= respondPolicy().ownerSilenceHours * 3600000) return;
-  recordManual(number, jid, at);
-  if (isTeam(number) || rosterDenial(number)) return; // no personal conversation content in memory or owner-learning
-  const minutes = Math.min(config.behavior.handoffMinutes, respondPolicy().ownerSilenceHours * 60);
-  const until = new Date(at.getTime() + minutes * 60000).toISOString();
-  const alreadyPaused = Date.parse(db.getContact(number)?.bot_paused_until) > clock().getTime();
+  const alreadyPaused = responseState(number, clock()).paused;
+  recordManual(number, jid, at, clock());
+  if (isTeam(number) || rosterDenial(number)) return; // excluded chat: keep timing, not contents
+  const state = responseState(number, clock());
+  if (!state.pausedUntil) return; // a stale echo is not a fresh takeover
   traffic('traffic_owner', number, info.kind);
-  if (!alreadyPaused || until > db.getContact(number).bot_paused_until) db.setContactPaused(number, until);
   memory.saveOwnerTurn(number, text, at);
-  if (!alreadyPaused) db.logEvent('handoff', number, { minutes, reason: 'manual_owner_reply' });
+  if (!alreadyPaused) db.logEvent('handoff', number, { minutes: state.minutes, reason: 'manual_owner_reply', classification: state.reason, until: state.pausedUntil });
+  console.log(`🤝 +${number}: ${state.pauseNote}`);
+  if (state.personal) return; // do not learn business FAQs from a personal conversation
   memory.summarizeIfNeeded(number).catch(() => {});
 
   // Phase 4: the owner just answered something himself. If his answer differs
@@ -540,8 +555,6 @@ async function handleOwnerSide(sock, { jid, number, info, incoming, clock = real
   } catch (err) {
     db.logEvent('self_healing_error', number, err.message);
   }
-
-  console.log(`🤝 Handoff: owner is handling +${number} for ${minutes} min`);
 }
 
 async function answerOwnerQuestion(sock, jid, text) {
@@ -712,7 +725,7 @@ export async function flushDuePending(sock) {
   const due = db.duePending(new Date().toISOString());
   for (const row of due) {
     db.clearPending(row.number);
-    if (responseDenial(row.number) || isPaused(db.getContact(row.number))) continue;
+    if (responseDenial(row.number)) continue;
     db.logEvent('pending_flushed', row.number, row.reason || 'due');
 
     const payload = row.payload || {};
@@ -770,6 +783,7 @@ async function processBatch(sock, jid, number, items, clock = realClock) {
   const timing = replyTiming();
   const ctx = {
     receivedAt,
+    ownerSince: items[0]?.policyReceivedAt ?? receivedAt,
     lang: 'en',
     // The clock this turn runs on: the real one in production, the harness's
     // pinned instant in the eval.
@@ -786,10 +800,6 @@ async function processBatch(sock, jid, number, items, clock = realClock) {
           altJid: alternateJidFor(number, jid),
         })
       : null,
-    // The pause that existed when the batch started is the pipeline's own
-    // business; a pause that appears *during* the batch is the owner taking
-    // over, and the reply must not go out.
-    pauseAtStart: db.getContact(number)?.bot_paused_until || null,
   };
   if (ctx.session) timeline.mark(number, 'typing', { at: ctx.session.startedAt });
   try {
@@ -828,7 +838,7 @@ async function maybeSendBrief(sock, number) {
 async function runBatch(sock, jid, number, items, ctx) {
   const contact = db.getContact(number);
   if (!contact || contact.is_blocked) return;
-  if (isPaused(contact, ctx.clock()) || db.getSetting('bot_enabled', true) !== true) return;
+  if (responseState(number, ctx.clock(), contact).paused || db.getSetting('bot_enabled', true) !== true) return;
 
   // The client replied → stop any scheduled nudge, and drop any draft the
   // growth agent was waiting to send. Silence means silence.
@@ -872,7 +882,7 @@ async function runBatch(sock, jid, number, items, ctx) {
       // (A pause set during the batch is usually our own handoff tool, whose
       // "the owner will reply" line must still go out — so the pause itself is
       // checked when the batch starts, not here.)
-      shouldSend: () => !ownerIsActive(number, { since: ctx.receivedAt }),
+      shouldSend: () => !ownerIsActive(number, { since: ctx.ownerSince }),
       ...opts,
     });
 

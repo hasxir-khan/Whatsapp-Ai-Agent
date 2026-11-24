@@ -1,3 +1,4 @@
+import { responseState } from './respond.js';
 // src/services/followUpAgent.js
 // The follow-up agent (Phase 3, behind features.followUpAgent).
 //
@@ -54,7 +55,7 @@ export function candidates(now = new Date()) {
     if (!contact) continue;
     if (contact.is_blocked) continue;
     if (isOptedOut(number)) continue; // "stop" is forever, not until the next stage
-    if (contact.bot_paused_until && new Date(contact.bot_paused_until) > now) continue; // owner has it
+    if (responseState(contact.number, now, contact).paused) continue; // owner has it
     if (contact.assigned_to) continue; // a teammate owns this chat
 
     if ((lead.score || 0) < minScore) continue;

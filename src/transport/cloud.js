@@ -273,10 +273,10 @@ export class CloudTransport extends Transport {
               target &&
               target !== n &&
               Number.isFinite(at) &&
-              at > this.now() - respondPolicy().ownerSilenceHours * 3600000 &&
+              at > this.now() - Math.max(respondPolicy().ownerSilenceHours * 60, config.behavior.handoffMinutes) * 60000 &&
               !this.sentByWorker(echo.id)
             )
-              recordManual(target, numberToJid(target), Math.min(at, this.now()));
+              recordManual(target, numberToJid(target), Math.min(at, this.now()), this.now());
           }
       }
     const { messages, statuses } = this.parseWebhook(body);
@@ -327,7 +327,12 @@ export class CloudTransport extends Transport {
 
         for (const raw of value.messages || []) {
           const incoming = normalizeCloudMessage(raw, { pushName });
-          if (!incoming.number || db.isForgotten(incoming.number) || (!staff(incoming.number) && responseDenial(incoming.number, this.now()))) continue;
+          if (!incoming.number || db.isForgotten(incoming.number)) continue;
+          const denial = !staff(incoming.number) && responseDenial(incoming.number, this.now());
+          if (denial) {
+            if (denial === 'paused') messages.push(incoming); // explicit pause: history only; no held sends
+            continue;
+          }
 
           // The customer wrote to us: the 24-hour window is open again, so
           // anything we had to hold for them can go out.

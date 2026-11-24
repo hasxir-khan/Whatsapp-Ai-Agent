@@ -273,8 +273,8 @@ test('a reply from the browser behaves exactly like the owner typing', async () 
   assert.equal(thread.messages.at(-1).text, 'F-11 mein 30 minute lagte hain.');
 
   // 3. the bot is quiet there now
-  const contact = db.getContact(CLIENT);
-  assert.ok(Date.parse(contact.bot_paused_until) > Date.now());
+  assert.ok(Date.parse(thread.contact.pausedUntil) > Date.now());
+  assert.equal(thread.contact.reason, 'known customer');
   assert.equal(L.inboxChats().find((c) => c.number === CLIENT).paused, true);
 
   // 4. and the chat is no longer "waiting for us"

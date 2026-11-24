@@ -1,13 +1,13 @@
-// One budget for chat downloads, the simulator and deliberate knowledge imports.
+// The default is always the small chat budget. Only owner entry points pass a different one.
 import fs from 'node:fs';
 import { boundedMedia, MediaTooBigError } from './media.js';
 
-import { DOCUMENT_BYTES, DOCUMENT_PAGES } from '../config/documentBudget.js';
+import { CHAT_DOCUMENT, DOCUMENT_BYTES, DOCUMENT_PAGES } from '../config/documentBudget.js';
 export { DOCUMENT_BYTES, DOCUMENT_PAGES };
 export class DocumentLimit extends Error {}
 
-export function checkBytes(bytes) {
-  if (bytes > DOCUMENT_BYTES) throw new DocumentLimit('byte_limit');
+export function checkBytes(bytes, budget = CHAT_DOCUMENT) {
+  if (bytes > budget.bytes) throw new DocumentLimit('byte_limit');
 }
 
 export async function readDocumentStream(stream, limit = DOCUMENT_BYTES) {
@@ -19,38 +19,57 @@ export async function readDocumentStream(stream, limit = DOCUMENT_BYTES) {
   }
 }
 
-export async function readDocumentFile(file) {
-  const stat = await fs.promises.stat(file);
-  if (!stat.isFile()) throw Error('Expected a regular file, not a folder or device.');
-  checkBytes(stat.size);
-  // The file can grow between stat and read. Never read past the overflow sentinel.
-  return readDocumentStream(fs.createReadStream(file, { end: DOCUMENT_BYTES }));
+export async function readDocumentFile(file, budget = CHAT_DOCUMENT) {
+  const fd = await fs.promises.open(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK).catch((err) => {
+    if (err.code === 'ENOENT') throw Error(`File not found: ${file}`);
+    throw err;
+  });
+  try {
+    const stat = await fd.stat();
+    if (!stat.isFile()) throw Error('Expected a regular file, not a folder or device.');
+    checkBytes(stat.size, budget);
+    // PDF/ZIP require random access. Allocate one bounded input buffer; do not
+    // keep a list of file chunks and then allocate a second copy to concatenate.
+    const bytes = Buffer.alloc(stat.size);
+    let offset = 0;
+    while (offset < bytes.length) {
+      const { bytesRead } = await fd.read(bytes, offset, Math.min(65536, bytes.length - offset), offset);
+      if (!bytesRead) throw Error('Document changed during import');
+      offset += bytesRead;
+    }
+    const end = await fd.stat();
+    checkBytes(end.size, budget);
+    if (end.size !== stat.size || end.mtimeMs !== stat.mtimeMs) throw Error('Document changed during import');
+    return bytes;
+  } finally {
+    await fd.close();
+  }
 }
 
 // Flowing formats have no stable physical page layout. Respect explicit page
 // breaks AND count a logical page per 3,000 characters or 60 lines, whichever
 // fills first. Reject rather than summarize a misleading prefix of a book.
-export function checkTextPages(text) {
-  checkBytes(Buffer.byteLength(text));
+export function checkTextPages(text, budget = CHAT_DOCUMENT) {
+  checkBytes(Buffer.byteLength(text), budget);
   let pages = 0;
-  for (const section of text.split('\f', DOCUMENT_PAGES + 1)) {
+  for (const section of text.split('\f', budget.pages + 1)) {
     pages += Math.max(
       1,
       Math.ceil(section.length / 3000),
-      Math.ceil(section.split(/\r\n|\n|\r/, 481).length / 60),
+      Math.ceil(section.split(/\r\n|\n|\r/, budget.pages * 60 + 1).length / 60),
     );
-    if (pages > DOCUMENT_PAGES) throw new DocumentLimit('page_limit');
+    if (pages > budget.pages) throw new DocumentLimit('page_limit');
   }
   return text;
 }
 
 // Only inflate the two XML entries needed for text and pagination. Do not
 // trust a ZIP's advertised sizes or inflate embedded images/attachments.
-export async function readWordDocument(buffer) {
+export async function readWordDocument(buffer, budget = CHAT_DOCUMENT) {
   const { default: JSZip } = await import('jszip');
   const { DOMParser } = await import('@xmldom/xmldom');
   const zip = await JSZip.loadAsync(buffer);
-  let remaining = DOCUMENT_BYTES;
+  let remaining = budget.bytes;
   const readXml = async (name) => {
     const entry = zip.file(name);
     if (!entry) return null;
@@ -79,7 +98,7 @@ export async function readWordDocument(buffer) {
     }).parseFromString(xml, 'application/xml');
   };
   const props = await readXml('docProps/app.xml');
-  if (Number(props?.getElementsByTagNameNS('*', 'Pages')[0]?.textContent) > DOCUMENT_PAGES)
+  if (Number(props?.getElementsByTagNameNS('*', 'Pages')[0]?.textContent) > budget.pages)
     throw new DocumentLimit('page_limit');
   const doc = await readXml('word/document.xml');
   if (!doc) return null;
@@ -100,7 +119,7 @@ export async function readWordDocument(buffer) {
         (tag === 'sectPr' && n.parentNode?.localName === 'pPr') ||
         (tag === 'br' && n.getAttributeNS(n.namespaceURI, 'type') === 'page')
       ) {
-        if (++breaks >= DOCUMENT_PAGES) throw new DocumentLimit('page_limit');
+        if (++breaks >= budget.pages) throw new DocumentLimit('page_limit');
         out.push('\f');
       }
     }
@@ -111,5 +130,5 @@ export async function readWordDocument(buffer) {
     while (n && !n.nextSibling) n = n.parentNode;
     n = n?.nextSibling;
   }
-  return checkTextPages(out.join(''));
+  return checkTextPages(out.join(''), budget);
 }

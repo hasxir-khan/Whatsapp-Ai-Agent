@@ -3,7 +3,7 @@
 // Everything is prefixed with a dot so normal messages never trigger them.
 
 import fs from 'node:fs';
-import { phone } from '../services/respond.js';
+import { phone, responseState, releaseResponse, markResponse } from '../services/respond.js';
 import {
   config, normalizePhone, teamMembers, teamMember, can, teamPermissions,
 } from '../config/env.js';
@@ -54,7 +54,8 @@ const HELP = `*Bot commands*
 .leads [status] – pipeline
 .lead 92300… – full dossier on one client
 .pause 92300… [min] – bot goes quiet in that chat
-.resume 92300… – give the chat back to the bot
+.resume 92300… – release a short hand-off or explicit pause
+.customer / .personal 92300… – use customer or personal timing (owner only)
 .testmode 10 / .testmode off – test as a customer in your own chat
 .block / .unblock 92300…
 .reset 92300… – clear project intake for a chat
@@ -236,7 +237,7 @@ const COMMAND_PERMISSION = {
 };
 
 const OWNER_ONLY = new Set([
-  'contact', 'forget', 'export', 'sync', 'ai', 'voice', 'media', 'block', 'unblock', 'set', 'addservice', 'addfaq',
+  'contact', 'customer', 'personal', 'forget', 'export', 'sync', 'ai', 'voice', 'media', 'block', 'unblock', 'set', 'addservice', 'addfaq',
   'features', 'knowledge', 'tools', 'intents', 'growth', 'optouts', 'bookings', 'cancel', 'approve', 'skip',
   'done', 'paid', 'referrals', 'content', 'campaign', 'invoice', 'rules', 'approve-rule', 'reject-rule',
   'inbox', 'link', 'links', 'qr', 'poster',
@@ -931,15 +932,22 @@ export async function handleOwnerCommand(sock, chatJid, text, from = config.owne
     case 'pause': {
       if (!target) return { handled: true, reply: 'Usage: .pause 923001234567 [minutes]' };
       const minutes = parseInt(args[1], 10) || config.behavior.handoffMinutes;
-      const until = new Date(Date.now() + minutes * 60000).toISOString();
+      const until = new Date(+nowDate + minutes * 60000).toISOString();
       setContactPaused(target, until);
-      return { handled: true, reply: `Bot paused in +${target} for ${minutes} min. You can talk to them yourself.` };
+      return { handled: true, reply: `+${target}: ${responseState(target, nowDate).pauseNote}` };
     }
 
     case 'resume': {
       if (!target) return { handled: true, reply: 'Usage: .resume 923001234567' };
-      setContactPaused(target, null);
-      return { handled: true, reply: `Bot is back on +${target}.` };
+      return { handled: true, reply: `+${target}: ${releaseResponse(target, nowDate).pauseNote}` };
+    }
+
+    case 'customer':
+    case 'personal': {
+      if (chatJid !== config.owner.jid) return { handled: true, reply: 'Use Message yourself to mark a contact.' };
+      const subject = phone(arg);
+      if (!subject) return { handled: true, reply: `Usage: .${cmd} <phone number with country code>` };
+      return { handled: true, reply: `+${subject}: ${markResponse(subject, cmd, nowDate).pauseNote}` };
     }
 
     case 'block': {
@@ -1340,7 +1348,7 @@ export async function handleOwnerCommand(sock, chatJid, text, from = config.owne
         if (!inspect && !privacyEnabled()) {
           return { handled: true, reply: 'Privacy tools are off. Turn them on first: .set features.privacyTools true' };
         }
-        const exported = exportContact(subject, {includeInactive:inspect});
+        const exported = exportContact(subject, {includeInactive:inspect, now:nowDate});
         if (!exported.ok) return { handled: true, reply: inspect && exported.reason === 'forgotten' ? 'This contact is already forgotten. A do-not-contact marker remains.' : `Could not export: ${exported.reason}` };
         const counts = Object.entries(exported.counts).filter(([, n]) => n).map(([key, n]) => `${key} ${n}`).join(' · ');
         try {
@@ -1348,7 +1356,7 @@ export async function handleOwnerCommand(sock, chatJid, text, from = config.owne
             document: Buffer.from(exported.text, 'utf8'),
             fileName: exportFileName(subject),
             mimetype: 'application/json',
-            caption: `📄 +${subject}: ${counts || 'no activity stored'}.` + (inspect ? `\nErase this contact: .forget ${subject}` : ''),
+            caption: `📄 +${subject}: ${counts || 'no activity stored'}.` + (inspect ? `\n${responseState(subject, nowDate).pauseNote}\nErase this contact: .forget ${subject}` : ''),
           });
           logEvent('privacy_export', subject, exported.counts);
           return { handled: true };
@@ -1425,19 +1433,20 @@ export async function handleOwnerCommand(sock, chatJid, text, from = config.owne
       if (!target) return { handled: true, reply: 'Usage: .takeover 923001234567' };
       const minutes = parseInt(args[1], 10) || config.behavior.handoffMinutes;
       assignContact(target, me, minutes);
-      dbNotify(sock, `🙋 ${me} took over +${target} for ${minutes} min.`);
+      const state = responseState(target, nowDate);
+      dbNotify(sock, `🙋 ${me} took over +${target}: ${state.pauseNote}`);
       return {
         handled: true,
-        reply: `You've got +${target} for the next ${minutes} min — the bot is quiet there.\nSee the dossier with .lead ${target}`,
+        reply: `You've got +${target}. ${state.pauseNote}\nSee the dossier with .lead ${target}`,
       };
     }
 
     case 'release': {
       if (!target) return { handled: true, reply: 'Usage: .release 923001234567' };
       assignContact(target, null, null);
-      setContactPaused(target, null);
-      dbNotify(sock, `↩️ ${me} released +${target} back to the bot.`);
-      return { handled: true, reply: `+${target} is back with the bot.` };
+      const state = releaseResponse(target, nowDate);
+      dbNotify(sock, `↩️ ${me} released +${target}: ${state.pauseNote}`);
+      return { handled: true, reply: `+${target}${state.paused ? '' : ' is back with the bot'}: ${state.pauseNote}` };
     }
 
     case 'assign': {

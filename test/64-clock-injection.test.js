@@ -100,11 +100,11 @@ test('milliseconds and ISO strings are accepted too', () => {
 test('an owner handoff pauses the chat relative to the injected clock', async () => {
   const transport = fakeTransport();
   const number = '923004445556';
-  const minutes = config.behavior.handoffMinutes;
+  const { responseState } = await import('../src/services/respond.js');
+  const minutes = 24 * 60; // owner wrote first
   await handleIncoming(transport, incoming('I will take this one', { fromMe: true, number }), { now: FIXED });
   await drainBatches({ timeoutMs: 2000 });
-  const contact = db.getContact(number);
-  const until = new Date(contact.bot_paused_until).getTime();
+  const until = Date.parse(responseState(number, FIXED).pausedUntil);
   assert.equal(until, FIXED.getTime() + minutes * 60000);
 });
 

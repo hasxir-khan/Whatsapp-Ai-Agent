@@ -103,7 +103,8 @@ async function checkRespond() {
   checkedRespond = true;
   const { respondPolicy } = await import('../src/services/respond.js');
   const p = respondPolicy();
-  info(`Reply policy: ${p.mode} · owner silence ${p.ownerSilenceHours}h · ${p.allowlist.size} allowlisted`);
+  info(`Reply policy: ${p.mode} · ${p.allowlist.size} allowlisted. After you write, known customers and allowlisted tests get a ${config.behavior.handoffMinutes}-minute hand-off. Release a short hand-off with .resume <number>.`);
+  info(`Personal protection: listed friends and chats marked .personal stay quiet for ${p.ownerSilenceHours} hours after you write. An unknown you message first gets ${p.ownerFirstUnknown === 'handoff' ? 'the short hand-off' : 'the same personal protection'}. Use .customer <number> for a business chat; neither mark overrides a roster exclusion.`);
   if (p.mode !== 'all') return;
   let linked;
   if (config.transport === 'cloud') {

@@ -645,7 +645,8 @@
     "languages": [
       "en"
     ],
-    "respond": { "mode": "all", "allowlist": [], "ownerSilenceHours": 24 },
+    "respond": { "mode": "all", "allowlist": [], "ownerSilenceHours": 24, "ownerFirstUnknown": "protect" },
+    "knowledgeImport": { "maxMiB": 16, "maxPages": 64 },
     "voice": { "textScript": "urdu" },
     "video": { "ownerThumbnail": false },
     "hours": "",

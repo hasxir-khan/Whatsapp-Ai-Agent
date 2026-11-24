@@ -125,7 +125,7 @@
         <input type="file" id="file" accept=".pdf,.txt,.md,.csv,.docx,.png,.jpg,.jpeg">
         <button id="upload">Upload &amp; learn</button>
         <span class="msg" id="upload-msg"></span>
-        <div class="kv">pdf, txt, md, csv, docx, png, jpg — up to 4 MiB.</div>
+        <div class="kv">pdf, txt, md, csv, docx, png, jpg — <span id="upload-limit"></span></div>
       </section>
 
       <section>
@@ -300,8 +300,13 @@
     } catch { /* audit is not worth breaking the page over */ }
   }
 
+  function setImportBudget(budget) {
+    state.importBudget = budget;
+    $('upload-limit').textContent = budget ? 'up to ' + budget.bytes / 1048576 + ' MiB and ' + budget.pages + ' pages.' : 'loading limit…';
+  }
   async function openTenant(slug) {
     state.slug = slug;
+    setImportBudget(null);
     renderRows();
     const { tenant } = await api('/api/admin/tenants/' + encodeURIComponent(slug));
     $('empty').classList.add('hidden');
@@ -320,7 +325,9 @@
     $('del-confirm').value = '';
     $('qr').innerHTML = '';
     say('run-msg', ''); say('profile-msg', ''); say('keys-msg', ''); say('upload-msg', ''); say('del-msg', '');
-    const { profile } = await api('/api/admin/tenants/' + encodeURIComponent(slug) + '/profile');
+    const { profile, importBudget } = await api('/api/admin/tenants/' + encodeURIComponent(slug) + '/profile');
+    if (state.slug !== slug) return;
+    setImportBudget(importBudget);
     $('profile').value = JSON.stringify(profile, null, 2);
     // Best-effort: these strips read the running tenant's database.
     loadSources();
@@ -422,6 +429,7 @@
     catch { return say('profile-msg', 'Not valid JSON.', 'err'); }
     try {
       const d = await api('/api/admin/tenants/' + state.slug + '/profile', { method: 'PUT', body: JSON.stringify({ profile }) });
+      setImportBudget(d.importBudget);
       say('profile-msg', 'Saved' + (d.reloaded ? ' and reloaded live' : '') + (d.warnings && d.warnings.length ? ' · ' + d.warnings.join('; ') : ''), 'ok');
       await loadAudit();
     } catch (e) { say('profile-msg', e.message, 'err'); }
@@ -453,16 +461,12 @@
   $('upload').onclick = () => withBusy('upload', async () => {
     const file = $('file').files[0];
     if (!file) return say('upload-msg', 'Choose a file first.', 'warnc');
-    if (file.size > 4 * 1024 * 1024) return say('upload-msg', 'That file is over 4 MiB.', 'err');
+    if (!state.importBudget) return say('upload-msg', 'Wait for the tenant profile to load.', 'warnc');
+    if (file.size > state.importBudget.bytes) return say('upload-msg', 'That file exceeds this tenant’s import limit.', 'err');
     say('upload-msg', 'Uploading…');
     try {
-      const buffer = await file.arrayBuffer();
-      let binary = '';
-      const bytes = new Uint8Array(buffer);
-      for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
-      const contentBase64 = btoa(binary);
       const d = await api('/api/admin/tenants/' + state.slug + '/knowledge', {
-        method: 'POST', body: JSON.stringify({ name: file.name, contentBase64 }),
+        method: 'POST', body: file, headers: { 'content-type': 'application/octet-stream', 'x-file-name': file.name.replace(/[^a-z0-9_.-]/gi, '-') },
       });
       say('upload-msg', 'Stored ' + d.saved.name + ' · ' + (d.ingested.chunks != null ? d.ingested.chunks + ' chunks' : 'queued for ' + d.ingested.mode), 'ok');
       await loadAudit();

@@ -79,10 +79,6 @@ export function startFollowUpLoop(sock) {
         updateFollowUp(row.id, 'cancelled');
         continue;
       }
-      if (contact.bot_paused_until && new Date(contact.bot_paused_until) > new Date()) {
-        updateFollowUp(row.id, 'cancelled');
-        continue;
-      }
 
       const jid = `${row.number}@s.whatsapp.net`;
       const text = row.message || buildMessage(row.number, row.attempt);

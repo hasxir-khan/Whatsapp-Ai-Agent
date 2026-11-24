@@ -31,7 +31,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { platformEnabled, platformMisconfigured, platformPublicUrl } from './env.js';
 import { ensurePlatformDb, get, all, run, dbHealth, dialect } from './db.js';
-import { rateLimit, safeEqual } from '../src/services/adminPanel.js';
+import { rateLimit, safeEqual, tenantImportBudget } from '../src/services/adminPanel.js';
 import {
   PLATFORM_HEADERS, isPlatformPath, sendJson, sendHtml, sendText, redirect, readJsonBody, readRawBody, clientIp, userAgent,
 } from './http.js';
@@ -633,7 +633,7 @@ export async function handlePlatformRoute(req, res, url) {
       if (!owner) return sendJson(res, 403, { error: 'owner_only' }), true;
       const limitedUpload = rateLimit(`platform-upload:${account.id}:${slug}`, { max: 20, windowMs: 60 * 60000 });
       if (!limitedUpload.ok) return sendJson(res, 429, { error: 'too_many_requests', retryAfter: limitedUpload.retryAfter }), true;
-      const raw = await readRawBody(req);
+      const raw = await readRawBody(req, { limit: tenantImportBudget(slug).bytes });
       if (!raw.ok) return sendJson(res, raw.status || 400, { error: raw.error }), true;
       const name = String(req.headers['x-file-name'] || 'document.pdf').slice(0, 120);
       const result = await addDocument(slug, account.id, { name, buffer: raw.buffer });

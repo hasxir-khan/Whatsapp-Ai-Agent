@@ -1,3 +1,4 @@
+import { responseState } from './respond.js';
 // src/services/nextBestAction.js
 // Phase 6 Part 3 — what to do about this customer next.
 //
@@ -72,7 +73,7 @@ export function nextBestAction(number, { now = new Date(), explain = false } = {
 
   if (optedOut) blocked.push('opted out — nothing proactive may be sent');
   if (contact?.is_blocked) blocked.push('blocked');
-  if (contact?.bot_paused_until && Date.parse(contact.bot_paused_until) > now.getTime()) blocked.push('the owner is handling this chat');
+  if (!contact?.is_blocked && responseState(number, now, contact).paused) blocked.push('the owner is handling this chat');
 
   const push = (action, score, reason) => {
     const weight = weightFor(`nba:${action}`);

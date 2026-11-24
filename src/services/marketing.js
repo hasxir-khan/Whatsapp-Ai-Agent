@@ -1,3 +1,4 @@
+import { responseState } from './respond.js';
 // src/services/marketing.js
 // Phase 6 Part 2 — the marketing team.
 //
@@ -572,7 +573,7 @@ export function audienceFor(segment = 'all', { now = new Date() } = {}) {
     if (!row.number) continue;
     if (isOptedOut(row.number)) { held.opted_out += 1; continue; }
     if (row.is_blocked) { held.blocked += 1; continue; }
-    if (row.bot_paused_until && Date.parse(row.bot_paused_until) > now.getTime()) { held.paused += 1; continue; }
+    if (responseState(row.number, now).paused) { held.paused += 1; continue; }
     const last = lastPromoAt(row.number);
     if (last && last > since) { held.recent_promo += 1; continue; }
     sendable.push(row);

@@ -12,6 +12,7 @@ const dir = isolate(),
 Object.assign(process.env, {
   PLATFORM_ENABLED: '0',
   MY_NUMBER: owner,
+  HANDOFF_MINUTES: '45',
   GROQ_API_KEY: 'fixture',
   VOICE_REPLY_MODE: 'off',
   REPLY_TIMING: 'true',
@@ -31,10 +32,12 @@ const { handleIncoming, drainBatches, flushDuePending } = await import('../src/h
 const { handleOwnerCommand } = await import('../src/handlers/ownerCommands.js');
 const { accuracyReport, accuracySection } = await import('../src/services/accuracy.js');
 const { __setFetch } = await import('../src/core/llm.js');
-const { respondPolicy, responseDenial } = await import('../src/services/respond.js');
+const { respondPolicy, responseDenial, responseState, outboundDenial, recordManual } = await import(
+  '../src/services/respond.js'
+);
 const { withReplyTurn, wireTransport } = await import('../src/services/replyDelivery.js');
 const { sendReliable, flushOutbox } = await import('../src/services/outbox.js');
-const { inboxReply, inboxRelease } = await import('../src/services/liveInbox.js');
+const { inboxReply, inboxRelease, inboxThread, inboxChats } = await import('../src/services/liveInbox.js');
 const { BaileysTransport } = await import('../src/transport/baileys.js');
 const { CloudTransport } = await import('../src/transport/cloud.js');
 const { extractText } = await import('../src/services/documents.js');
@@ -82,7 +85,8 @@ after(() => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-test('7: flowing text, DOCX page metadata/breaks and expanded XML all have limits, including owner imports', async () => {
+test('7: flowing text, DOCX page metadata/breaks and expanded XML all have limits, including a tenant with tighter owner imports', async () => {
+  config.owner.profile.business.knowledgeImport = { maxPages: 8, maxMiB: 4 };
   const zip = async (body, pages) => {
     const z = new JSZip();
     z.file(
@@ -148,7 +152,7 @@ test('10: synthetic linked-device owner send → 50 minutes → voice is silent 
   await input(s, n, { fromMe: true, text: 'I will answer myself' }, start);
   const ownerTurns = db.countMessages(n);
   assert.equal(db.getContact(n).last_manual_at, start.toISOString());
-  assert.ok(Date.parse(db.getContact(n).bot_paused_until) < +later(50));
+  assert.equal(responseState(n, later(50)).pausedUntil, later(1440).toISOString());
   await input(s, n, { kind: 'voice', seconds: 4 }, later(50));
   await input(s, n, { text: 'stop' }, later(1439));
   assert.ok(await drainBatches());
@@ -172,6 +176,163 @@ test('10: synthetic linked-device owner send → 50 minutes → voice is silent 
   await input(s, n, { text: 'stop' }, later(1440));
   assert.equal(s.wire.length, 1);
   assert.equal(db.isOptedOut(n), true);
+});
+
+// The private owner views must agree at the same instant, including when a
+// timer expires without a new message and when there is no finite release.
+async function checkViews(n, now, expectedReason, until) {
+  const { chatResponseStatus } = await import('../src/server.js');
+  const state = responseState(n, now);
+  assert.equal(state.reason, expectedReason);
+  assert.equal(state.pausedUntil, until?.toISOString() ?? null);
+  assert.equal(outboundDenial(jid(n), { now, customer: true }), state.denial);
+  for (const row of [
+    inboxChats({ now }).find((r) => r.number === n),
+    inboxThread(n, { now }).contact,
+    chatResponseStatus(now).find((r) => r.number === n),
+  ]) {
+    assert.equal(row.pauseNote, state.pauseNote);
+    assert.equal(row.paused, !!state.denial);
+    assert.equal(row.pausedUntil, state.pausedUntil);
+  }
+  const view = sock();
+  await handleOwnerCommand(view, jid(owner), `.contact ${n}`, owner, { now });
+  assert.ok(view.wire[0].p.caption.includes(state.pauseNote));
+  assert.deepEqual(JSON.parse(view.wire[0].p.document).contact.response, state);
+  return state;
+}
+
+test('customer writes first → owner answers → quiet at +44, answers at +45; evidence survives history pruning', async () => {
+  const n = '447700900510',
+    s = sock();
+  await input(s, n, { text: 'Hello, can I order a cake?' }, later(-10));
+  await drainBatches();
+  assert.equal(s.wire.filter((m) => m.to === jid(n)).length, 1);
+  assert.equal(db.getContact(n).first_turn, 'user');
+  assert.equal(db.getContact(n).first_turn_at, later(-10).toISOString());
+  db.run('DELETE FROM messages WHERE number=?', [n]); // data minimisation must not reclassify the chat
+  await input(s, n, { fromMe: true, text: 'Let me check for you.' }, start);
+  await input(s, n, { kind: 'voice', seconds: 4 }, later(44));
+  assert.equal(s.downloads, 0);
+  assert.equal(s.wire.filter((m) => m.to === jid(n)).length, 1);
+  assert.match(
+    (await checkViews(n, later(44), 'known customer', later(45))).pauseNote,
+    /Release now: .resume/,
+  );
+  await input(s, n, { text: '?' }, later(45));
+  assert.ok(await drainBatches());
+  assert.equal(s.wire.filter((m) => m.to === jid(n)).length, 2);
+  await checkViews(n, later(50), 'known customer', null);
+});
+
+test('a customer’s delayed manual echo retires held work but keeps a fresh post-handoff turn', async () => {
+  const n = '447700900518';
+  db.upsertContact(n, { jid: jid(n) });
+  db.saveMessage(n, 'user', 'Synthetic initial request', 'text', null, later(-5));
+  for (const m of [-1, 20, 49])
+    db.run("INSERT INTO outbox(jid, status,created_at) VALUES (?,'held',?)", [
+      jid(n),
+      later(m).toISOString(),
+    ]);
+  db.savePending(n, { jid: jid(n), text: 'old' }, later(60).toISOString());
+  db.run('UPDATE pending SET created_at=? WHERE number=?', [later(-1).toISOString(), n]);
+  recordManual(n, jid(n), start, later(50));
+  assert.equal(responseDenial(n, later(50)), null);
+  assert.equal(db.getPending(n), null);
+  assert.deepEqual(db.all('SELECT created_at FROM outbox WHERE jid=?', [jid(n)]), [
+    { created_at: later(49).toISOString() },
+  ]);
+});
+
+test('owner-first → +50 voice: no download/model/send → .customer → next inbound answered; .personal restores long protection', async () => {
+  const n = '447700900511',
+    s = sock();
+  // Neither an address-book row, a label, nor an expired short pause is an inbound.
+  db.upsertContact(n, { jid: jid(n), category: 'client' });
+  const cmd = (text, now) => handleOwnerCommand(s, jid(owner), text, owner, { now });
+  await input(s, n, { fromMe: true, text: 'I will handle this.' }, start);
+  db.setContactPaused(n, later(45).toISOString());
+  await input(s, n, { kind: 'voice', seconds: 3 }, later(50));
+  await drainBatches();
+  assert.deepEqual([s.downloads, modelCalls, s.wire.length], [0, 0, 0]);
+  assert.match(
+    (await checkViews(n, later(50), 'owner-first unknown', later(1440))).pauseNote,
+    /mark .customer/,
+  );
+  assert.equal(inboxRelease(n, { now: later(50) }).paused, true);
+  assert.match((await cmd(`.customer ${n}`, later(50))).reply, /No active chat pause/);
+  await input(s, n, { text: '?' }, later(51));
+  assert.ok(await drainBatches());
+  assert.equal(s.wire.filter((m) => m.to === jid(n)).length, 1);
+  const again = later(52);
+  await cmd(`.personal ${n}`, again);
+  await checkViews(n, again, 'marked personal', later(1440, again));
+  assert.match((await cmd(`.resume ${n}`, again)).reply, /personal protection/);
+  await input(s, n, { text: '?' }, later(1439, again));
+  assert.equal(s.wire.filter((m) => m.to === jid(n)).length, 1);
+  assert.equal(responseDenial(n, later(1440, again)), null);
+});
+
+test('business records and allowlisted tests use the configured short timer; personal marks and hard rosters have distinct effects', async () => {
+  const s = sock(),
+    b = config.owner.profile.business,
+    old = config.behavior.handoffMinutes;
+  config.behavior.handoffMinutes = 90;
+  try {
+    const fixtures = [
+      ['INSERT INTO leads(number) VALUES (?)', (n) => n],
+      ['INSERT INTO orders(chat) VALUES (?)', jid],
+      ['INSERT INTO bookings(chat) VALUES (?)', (n) => n],
+      ["INSERT INTO decision_requests(type,contact) VALUES ('payment',?)", (n) => n],
+      ['INSERT INTO payment_proofs(contact) VALUES (?)', (n) => n],
+    ];
+    for (const [i, [sql, id]] of fixtures.entries()) {
+      const n = String(447700900520 + i);
+      recordManual(n, jid(n), start);
+      db.run(sql, [id(n)]);
+      await checkViews(n, later(89), 'known customer', later(90));
+      assert.equal(responseDenial(n, later(90)), null);
+      assert.equal(inboxRelease(n, { now: later(20) }).paused, false);
+      recordManual(n, jid(n), later(21));
+      assert.equal(responseState(n, later(22)).pausedUntil, later(111).toISOString());
+    }
+    const n = '447700900525';
+    recordManual(n, jid(n), start);
+    b.respond = { ownerFirstUnknown: 'handoff' };
+    await checkViews(n, later(89), 'owner-first unknown', later(90));
+    b.respond = { mode: 'all', allowlist: [n] };
+    await checkViews(n, later(89), 'allowlisted', later(90));
+    config.owner.profile.owner.friends = [n];
+    b.respond = { mode: 'all' };
+    await checkViews(n, later(90), 'listed friend', later(1440));
+    for (const [rule, reason] of [
+      [{ mode: 'not_friends', allowlist: [n] }, 'friend'],
+      [{ mode: 'allowlist' }, 'not_allowlisted'],
+    ]) {
+      b.respond = rule;
+      for (const mark of ['customer', 'personal']) {
+        const r = await handleOwnerCommand(s, jid(owner), `.${mark} ${n}`, owner, { now: start });
+        assert.match(r.reply, /No automatic release/);
+        await checkViews(n, later(1441), reason, null);
+        await input(s, n, { kind: 'voice' }, later(1441));
+        await input(s, n, { text: 'stop' }, later(1441));
+      }
+    }
+    assert.deepEqual([s.wire.length, s.downloads, modelCalls], [0, 0, 0]);
+    const teammate = '447700900526';
+    config.owner.profile.owner.team = [{ number: teammate, role: 'admin' }];
+    for (const mark of ['personal', 'customer'])
+      assert.match(
+        (await handleOwnerCommand(s, jid(teammate), `.${mark} ${n}`, teammate)).reply,
+        /owner-only/,
+      );
+    const { setPath } = await import('../src/services/profile.js');
+    assert.throws(() => setPath('business.respond.ownerFirstUnknown', 'sometimes'), /protect or handoff/);
+    b.respond = { ownerFirstUnknown: 'sometimes' };
+    assert.equal(responseDenial(n, later(2000)), 'unknown_contact_or_policy');
+  } finally {
+    config.behavior.handoffMinutes = old;
+  }
 });
 
 test('10: strict roster modes, normalized local/device/alternate numbers; no lease handover or early control acknowledgement for a protected phone', async () => {
@@ -257,7 +418,11 @@ test('10: live inbox and its echo count as one human turn; custom silence surviv
   assert.equal(responseDenial(n, later(119, now)), 'recent_owner');
   assert.equal(responseDenial(n, later(120, now)), null);
   assert.equal(db.getMessages(n).filter((m) => m.role === 'owner').length, 1);
-  db.savePending(n, { jid: jid(n), kind: 'text', text: 'old quiet-hours turn' }, later(-5, now).toISOString());
+  db.savePending(
+    n,
+    { jid: jid(n), kind: 'text', text: 'old quiet-hours turn' },
+    later(-5, now).toISOString(),
+  );
   await flushDuePending(s);
   await flushOutbox(s);
   await drainBatches();
@@ -310,6 +475,10 @@ test('10: .contact shows scoped data privately, .forget <number> erases in one o
   assert.match((await cmd(`.forget ${owner}`)).reply, /own number/);
   assert.match((await cmd(`.forget ${n}`)).reply, /Forgot/);
   assert.equal(db.isForgotten(n), true);
+  await cmd(`.customer ${n}`);
+  assert.ok(!inboxChats().some((row) => row.number === n));
+  const { chatResponseStatus } = await import('../src/server.js');
+  assert.ok(!chatResponseStatus().some((row) => row.number === n));
   assert.equal(db.countMessages(n), 0);
   assert.equal(db.countMessages(other), 1);
   await input(s, n, { kind: 'voice' });
@@ -386,7 +555,11 @@ test('10: doctor compares the actual linked device / signed Cloud display phone,
   const warning = /connected WhatsApp number is also the owner number/;
   write('all');
   markSessionConnected(undefined, { user: `${owner}:7@s.whatsapp.net` });
-  assert.match(doctor().stdout, warning);
+  const diagnostics = doctor().stdout;
+  assert.match(diagnostics, warning);
+  assert.match(diagnostics, /known customers and allowlisted tests get a 45-minute hand-off/);
+  assert.match(diagnostics, /listed friends.*24 hours/);
+  assert.match(diagnostics, /unknown you message first gets the same personal protection/);
   write('not_friends');
   assert.doesNotMatch(doctor().stdout, warning);
   write('all');
@@ -426,7 +599,11 @@ test('10: older linked-device manual sends and signed Cloud app echoes protect t
   const sent = await native.sendMessage(jid(other), { audio: Buffer.from('fixture') });
   const { knownWireId } = await import('../src/services/traffic.js');
   assert.equal(knownWireId(other, sent.key.id), true);
-  noteManualBacklog({ ...m, key: { ...m.key, remoteJid: jid(other), id: sent.key.id } }, 'append', +later(50));
+  noteManualBacklog(
+    { ...m, key: { ...m.key, remoteJid: jid(other), id: sent.key.id } },
+    'append',
+    +later(50),
+  );
   assert.equal(db.getContact(other), null);
 
   const cloud = new CloudTransport({ appSecret: 'fixture', phoneId: 'biz', now: () => +later(50) });
@@ -537,5 +714,41 @@ test('11: a requested invoice is one disclosed PDF with a readable caption, or o
     }
   } finally {
     config.owner.profile.bot.firstReplyDisclosure = prior;
+  }
+});
+
+test('upgrading existing history uses the first real speaker or echo; neither an empty contact nor a pause proves customer status', () => {
+  const dir = fs.mkdtempSync(path.join(process.env.TMP_DIR, 'upgrade-'));
+  const env = { ...process.env, DATA_DIR: dir, CONFIG_DIR: path.join(dir, 'config') };
+  fs.mkdirSync(env.CONFIG_DIR);
+  fs.writeFileSync(path.join(env.CONFIG_DIR, 'owner.json'), '{}');
+  const worker = (body) => {
+    const res = spawnSync(
+      process.execPath,
+      ['--input-type=module', '-e', `import * as d from './src/utils/db.js'; await d.initDB(); ${body}`],
+      { env, encoding: 'utf8' },
+    );
+    assert.equal(res.status, 0, res.stderr);
+    return res.stdout.trim().split('\n').at(-1);
+  };
+  try {
+    worker(`for(const col of ['first_turn','first_turn_at','reply_mark','reply_mark_at','released_manual_at']) d.run('ALTER TABLE contacts DROP COLUMN '+col);
+      for(const n of ['447700900541','447700900542','447700900543','447700900544']) d.run('INSERT INTO contacts(number, last_manual_at) VALUES (?,?)',[n,'2026-11-17T12:00:00.000Z']);
+      for(const [n,r,t] of [['447700900541','user','11:00'],['447700900541','owner','12:00'],['447700900542','owner','10:00'],['447700900542','user','11:00'],['447700900542','owner','12:00'],['447700900543','user','12:01']])
+        d.run('INSERT INTO messages(number,role,created_at) VALUES (?,?,?)',[n,r,'2026-11-17T'+t+':00.000Z']);
+      d.run("UPDATE contacts SET bot_paused_until='2026-11-17T12:45:00.000Z' WHERE number='447700900544'"); d.saveDB(true);`);
+    const policy = JSON.parse(
+      worker(
+        `import {responseState} from './src/services/respond.js'; console.log(JSON.stringify(['447700900541','447700900542','447700900543','447700900544'].map(n=>responseState(n,Date.parse('2026-11-17T12:50Z')).reason)));`,
+      ),
+    );
+    assert.deepEqual(policy, [
+      'known customer',
+      'owner-first unknown',
+      'owner-first unknown',
+      'owner-first unknown',
+    ]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });

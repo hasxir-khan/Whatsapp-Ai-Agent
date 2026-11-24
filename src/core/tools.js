@@ -12,6 +12,7 @@
 //      throws at the caller, and no internal error text reaches the customer.
 
 import crypto from 'node:crypto';
+import { pauseForToolHandoff } from '../services/replyDelivery.js';
 import { effectiveCatalog, profile, featureOn, business } from '../services/profile.js';
 import { parseHours, isOpen, nextSlots, explainClosed, zonedToUtc, formatTime } from '../services/hours.js';
 import { buildQuote, formatQuote } from './pricing.js';
@@ -22,7 +23,6 @@ import {
   resolveConfirmation,
   createBooking,
   createOrder,
-  setContactPaused,
 } from '../utils/db.js';
 
 export const TOOL_TIMEOUT_MS = 10_000;
@@ -529,7 +529,7 @@ async function runSendQuote(args, ctx) {
 
 async function runHandoff(args, ctx) {
   try {
-    if (ctx.chat) setContactPaused(ctx.chat.split('@')[0], new Date(Date.now() + 6 * 60 * 60 * 1000).toISOString());
+    if (ctx.chat) pauseForToolHandoff(ctx.chat.split('@')[0], new Date(Date.now() + 6 * 60 * 60 * 1000).toISOString());
   } catch {
     /* pausing is best effort */
   }

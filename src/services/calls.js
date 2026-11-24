@@ -271,16 +271,16 @@ async function handleOne(sock, call) {
  */
 export async function handleMissedCall(sock, number, { id = null, video = false, reason = 'no_answer', missAt = null } = {}) {
   if (db.getSetting('bot_enabled', true) !== true) return { sent: false };
-  if (responseDenial(number)) return {sent:false, reason:'contact_protected'};
+  const denial = responseDenial(number);
+  if (denial) {
+    db.logEvent('call_rescue_skipped', number, { call: id, reason: denial });
+    return {sent:false, reason:'contact_protected'};
+  }
   if (!admit('chat', 1, number)) return { sent: false, reason: 'assistant_limit' };
   const contactNow = db.getContact(number);
   if (contactNow?.is_blocked) return { sent: false };
   // The owner is handling this chat, or the customer opted out: the apology is
   // exactly the kind of message that must not arrive then.
-  if (contactNow?.bot_paused_until && new Date(contactNow.bot_paused_until) > new Date()) {
-    db.logEvent('call_rescue_skipped', number, { call: id, reason: 'owner handling' });
-    return { sent: false, reason: 'owner handling' };
-  }
   if (contactNow?.opted_out || contactNow?.opt_out) {
     db.logEvent('call_rescue_skipped', number, { call: id, reason: 'opted out' });
     return { sent: false, reason: 'opted out' };

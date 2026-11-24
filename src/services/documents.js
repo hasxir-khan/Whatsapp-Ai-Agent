@@ -1,26 +1,33 @@
+import { CHAT_DOCUMENT } from '../config/documentBudget.js';
 // src/services/documents.js
 // Reading PDF / DOCX / TXT briefs, invoices and requirement docs, then turning
 // them into something useful: a summary, or a filled-in project intake.
 
-import { checkBytes, checkTextPages, readWordDocument, DOCUMENT_PAGES, DocumentLimit } from './documentLimits.js';
+import { checkBytes, checkTextPages, readWordDocument, DocumentLimit } from './documentLimits.js';
 import { chatJson, chat, hasLLM } from '../core/llm.js';
 
-export async function extractText(buffer, { mimetype = '', fileName = '' } = {}) {
+export function isPdf(buffer, mime = '', name = '') {
+  return buffer.subarray(0, 5).toString() === '%PDF-' || /pdf/i.test(mime) || /\.pdf$/i.test(name);
+}
+
+export async function extractText(buffer, { mimetype = '', fileName = '' } = {}, budget = CHAT_DOCUMENT) {
   const name = String(fileName || '').toLowerCase();
   const mime = String(mimetype || '').toLowerCase();
 
-  checkBytes(buffer.length);
+  checkBytes(buffer.length, budget);
   try {
-    if (buffer.subarray(0, 5).toString() === '%PDF-' || mime.includes('pdf') || name.endsWith('.pdf')) {
-      return cleanText(await pdfToText(buffer));
+    if (isPdf(buffer, mime, name)) {
+      const pages = [];
+      for await (const page of pdfPages(buffer, budget)) pages.push(page);
+      return cleanText(checkTextPages(pages.join('\n'), budget));
     }
 
     if (buffer.subarray(0, 2).toString() === 'PK' || mime.includes('wordprocessingml') || name.endsWith('.docx')) {
-      return cleanText((await readWordDocument(buffer)) || '');
+      return cleanText((await readWordDocument(buffer, budget)) || '');
     }
 
     if (mime.startsWith('text/') || /\.(txt|md|csv|json)$/.test(name)) {
-      return cleanText(checkTextPages(buffer.toString('utf8')));
+      return cleanText(checkTextPages(buffer.toString('utf8'), budget));
     }
 
     return null;
@@ -40,7 +47,8 @@ export async function extractText(buffer, { mimetype = '', fileName = '' } = {})
  * reason to take the whole process down: reading a PDF is one feature, so the
  * failure is reported as a sentence the owner can act on.
  */
-async function pdfToText(buffer) {
+export async function* pdfPages(buffer, budget = CHAT_DOCUMENT) {
+  checkBytes(buffer.length, budget);
   let mod;
   try {
     mod = await import('pdf-parse');
@@ -56,13 +64,20 @@ async function pdfToText(buffer) {
   }
 
   if (mod?.PDFParse) {
-    const parser = new mod.PDFParse({ data: new Uint8Array(buffer) });
+    const parser = new mod.PDFParse({ data: new Uint8Array(buffer), isEvalSupported: false, useWorkerFetch: false });
     try {
       const { total } = await parser.getInfo();
       if (!Number.isSafeInteger(total) || total < 1) throw new DocumentLimit('page_count_unavailable');
-      if (total > DOCUMENT_PAGES) throw new DocumentLimit('page_limit');
-      const result = await parser.getText({ first: DOCUMENT_PAGES });
-      return checkTextPages(result?.text || '');
+      if (total > budget.pages) throw new DocumentLimit('page_limit');
+      let extractedBytes = 0;
+      for (let n = 1; n <= total; n++) {
+        const result = await parser.getText({ partial: [n], pageJoiner: '' });
+        const text = result.pages[0]?.text || '';
+        extractedBytes += Buffer.byteLength(text);
+        checkBytes(extractedBytes, budget);
+        yield text;
+      }
+      return;
     } finally {
       try {
         await parser.destroy?.();

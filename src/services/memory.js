@@ -1,3 +1,4 @@
+import { responseState } from './respond.js';
 // src/services/memory.js
 // Long-term memory. Three layers, all persisted:
 //   1. recent turns        → verbatim, last ~16 messages
@@ -99,7 +100,7 @@ export function getDossier(number, { recentLimit = config.llm.historyTurns } = {
     assignedTo: contact.assigned_to || null,
     messageCount: total,
     isBlocked: !!contact.is_blocked,
-    pausedUntil: contact.bot_paused_until || null,
+    pausedUntil: responseState(number, Date.now(), contact).pausedUntil,
     notes: contact.notes || '',
     firstSeen: contact.first_seen || null,
     lastSeen: contact.last_seen || null,

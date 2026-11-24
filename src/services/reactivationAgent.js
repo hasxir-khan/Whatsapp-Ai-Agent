@@ -1,3 +1,4 @@
+import { responseState } from './respond.js';
 // src/services/reactivationAgent.js
 // The reactivation agent (features.reactivationAgent).
 //
@@ -135,7 +136,7 @@ export function segments(now = new Date(), { tag = null, tenantSlug = null } = {
     if (isOptedOut(row.number)) continue; // "stop" outranks any campaign
     const contact = getContact(row.number);
     if (!contact || contact.is_blocked) continue;
-    if (contact.bot_paused_until && new Date(contact.bot_paused_until) > now) continue;
+    if (responseState(contact.number, now, contact).paused) continue;
 
     eligible.push({ ...row, contact, cycle: cycles + 1 });
   }

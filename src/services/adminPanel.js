@@ -1,4 +1,4 @@
-import { DOCUMENT_BYTES } from '../config/documentBudget.js';
+import { ownerDocumentBudget } from '../config/documentBudget.js';
 import { readConfigJson } from '../config/json.js';
 // src/services/adminPanel.js
 // Phase 4 Part 3 — a control panel for every tenant, and the rules that keep it
@@ -43,7 +43,9 @@ const UPLOAD_TYPES = {
   jpeg: 'image/jpeg',
 };
 
-export const UPLOAD_MAX_BYTES = DOCUMENT_BYTES;
+export function tenantImportBudget(slug) {
+  return ownerDocumentBudget(readTenantProfile(slug).business?.knowledgeImport);
+}
 const MAX_UPLOAD_EXTENSIONS = Object.keys(UPLOAD_TYPES);
 
 // ── the switch ───────────────────────────────────────────────
@@ -610,7 +612,8 @@ export function saveUpload(slug, { name, buffer } = {}) {
     return { ok: false, reason: 'type_not_allowed', allowed: MAX_UPLOAD_EXTENSIONS };
   }
   if (!Buffer.isBuffer(buffer) || !buffer.length) return { ok: false, reason: 'empty_file' };
-  if (buffer.length > UPLOAD_MAX_BYTES) return { ok: false, reason: 'too_large', limit: UPLOAD_MAX_BYTES };
+  const { bytes } = tenantImportBudget(slug);
+  if (buffer.length > bytes) return { ok: false, reason: 'too_large', limit: bytes };
 
   const dir = path.join(tenantDir(slug), 'uploads');
   fs.mkdirSync(dir, { recursive: true });
@@ -628,7 +631,7 @@ export function saveUpload(slug, { name, buffer } = {}) {
 export async function ingestUpload(slug, file) {
   if (config.tenant.slug === slug && !platformManaged(tenantDir(slug), readTenantJson(slug))) {
     const knowledge = await import('./knowledge.js');
-    const res = await knowledge.ingestFile(file);
+    const res = await knowledge.ingestFile(file, { budget: tenantImportBudget(slug) });
     return { ok: true, mode: 'inline', source: res.source, chunks: res.chunks, chars: res.chars };
   }
   const { spawnSync } = await import('node:child_process');
@@ -656,7 +659,7 @@ export async function ingestUpload(slug, file) {
   );
   const output = `${child.stdout || ''}${child.stderr || ''}`.trim();
   const chunks = Number((output.match(/(\d+)\s+chunks?/i) || [])[1] || 0) || null;
-  return { ok: child.status === 0, mode: 'cli', chunks, output: output.slice(-400) };
+  return { ok: child.status === 0, mode: 'cli', chunks, reason: output.match(/✖ (page_limit|byte_limit)\b/)?.[1], output: output.slice(-400) };
 }
 
 /**

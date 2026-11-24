@@ -1401,7 +1401,7 @@ Then open `http://localhost:3000/admin` and paste the token. What is there:
 - **No secrets out**: keys are write-only and masked; `.env`, session files and
   the database are never served.
 - **Paths**: slugs must match `^[a-z0-9-]{2,40}$`, uploads are restricted to
-  pdf/txt/md/csv/docx/png/jpg up to 4 MiB, stored inside that tenant's folder
+  pdf/txt/md/csv/docx/png/jpg within the tenant's owner import byte limit (16 MiB by default), stored inside that tenant's folder
   with the name reduced to a safe basename.
 - **Audit**: every login, create, delete, profile save, key write, upload and
   process action lands in `admin_audit` (who / what / when / ip), and refused
@@ -2029,7 +2029,9 @@ For Urdu text, the customer's recent **writing**, not the transcriber's choice o
 
 **When voice output goes silent.** `npm run doctor -- media` reads the tenant’s TTS breaker. Three consecutive failed **reply attempts** (after provider fallback) suspend synthesis for ten minutes, send one owner alert and leave text replies running. Success resets the streak. To test actual provider access from the worker host, run `npm run voice:test` with the same tenant profile and environment. It checks each allowed language/configured provider pair with a synthetic phrase (unmapped voices and missing credentials fail before a request), reports `PASS` or `FAIL (reason)`, and exits nonzero on failure. It uses the network and may consume provider quota. No customer audio, text, session or DB writer is needed. A handshake failure alone is not proof of clock skew; check the system time, network and provider terms before changing voices.
 
-**Photos and documents.** An unrelated photo gets a short redirect to the business, not a description or summary. A related caption can explain a product reference (for example a photo for a cake decoration). For documents, the contents themselves must be relevant; naming a book `order.pdf` does not make it a brief. Chat, simulator and owner `learn` imports (files, URLs and pasted text) all enforce **4 MiB and eight pages**. PDFs are page-counted before text extraction; DOCX checks reported pages, page breaks and bounded expanded XML. Flowing text has no fixed layout: form feeds, 3,000 characters or 60 lines bound each logical page. A longer file is refused, not partially summarized. Send the relevant order/receipt pages instead. `media_scope` records the decision, not the rejected content.
+**Photos and documents.** An unrelated photo gets a short redirect to the business, not a description or summary. A related caption can explain a product reference (for example a photo for a cake decoration). For documents, the contents themselves must be relevant; naming a book `order.pdf` does not make it a brief. Customer chat attachments and the simulator still enforce **4 MiB and eight pages**. PDFs are page-counted before text extraction; DOCX checks reported pages, page breaks and bounded expanded XML. Flowing text has no fixed layout: form feeds, 3,000 characters or 60 lines bound each logical page. A longer file is refused, not partially summarized. Send the relevant order/receipt pages instead. `media_scope` records the decision, not the rejected content.
+
+**Owner knowledge imports are different.** `tenant.js learn`, the hosted setup Documents step, and the admin panel accept **16 MiB and 64 pages** by default. Override the tenant’s `business.knowledgeImport.maxMiB` (integer 1–64) and `maxPages` (1–256) in `owner.json`. These settings never raise WhatsApp attachment limits. Local files are checked and read in 64 KiB pieces; PDFs are counted first and indexed one page at a time. A rejected import does not replace a previously learned source with a partial one. See the [30-page menu replay and measured cost](docs/field-test-fixes.md#owner-import-cost).
 
 **Ingress safety (also with both features off).** Cloud and Baileys stream media up to the applicable byte limit; neither trusts a size declaration. `MEDIA_PROVIDER_TIMEOUT_MS` bounds downloads too (at most 30 seconds). Inbound speech needs local ffmpeg: the worker counts decoded mono samples, refuses audio longer than `MAX_AUDIO_SECONDS` (0–600, default 600), and sends only a metadata-free audio track to STT. Without ffmpeg it declines inbound voice/video rather than guessing a duration or uploading the source. Unmanaged outbound speech can still use a playable audio attachment.
 
@@ -2502,7 +2504,7 @@ it is a placeholder, not a working mailbox).
 | Voice reply arrives as a file | No ffmpeg — install it |
 | `.status` shows outbox queued | Normal during a dropout; it flushes on reconnect. Stuck? Check the number isn't logged out |
 | Two users disconnect each other | They share a WhatsApp number — one number per user |
-| Bot talks over me | Check `business.respond.ownerSilenceHours` (default 24). `.resume` does not clear recent owner activity. |
+| Bot stays quiet or talks over me | Message yourself `.contact <number>` for the reason, expiry and release instruction. Check `HANDOFF_MINUTES` for customers and `business.respond.ownerSilenceHours` for personal chats. |
 | Everything rate-limited | Free tiers reset daily; raise `DAILY_LLM_CALLS` only if your provider allows |
 | The customer never sees "typing…" | `.typing-test 92300…` — four ways of sending it, then tell the bot which one your phone showed |
 | A sent message sits on "Waiting for this message" | `.debug last` shows whether WhatsApp acknowledged it; `.health` counts the decryption failures |
@@ -2691,12 +2693,26 @@ automatically. A live PID is not evicted because a lock is old. `SESSION_LOCK=0`
   "respond": {
     "mode": "allowlist",
     "allowlist": ["447700900123"],
-    "ownerSilenceHours": 24
+    "ownerSilenceHours": 24,
+    "ownerFirstUnknown": "protect"
   }
 }
 ```
 
-`all` (default) admits any otherwise eligible contact. `not_friends` excludes every number in `owner.friends`. `allowlist` admits only the listed numbers; an empty list admits nobody. Use phone strings with country codes. In **every mode**, a manual message to a contact starts a durable silence window independent of the shorter handoff timer; `.resume` or Live Inbox **Release** does not cancel it. New messages during that window are not downloaded, transcribed or answered. A human can still use the live inbox. This depends on the worker observing the human send (Baileys linked-device updates, signed Cloud Business-app echoes where configured, or the live inbox); it cannot infer unseen conversation history. Run `npm run doctor -- business`: it warns if `all` is active and the verified connected account is also the owner's number.
+`all` (default) admits otherwise eligible contacts. `not_friends` **never answers** a number in `owner.friends`; `allowlist` **never answers** an unlisted number. An empty allowlist admits nobody. Use phone strings with country codes. Neither a contact mark nor **Release** bypasses those rules.
+
+For an admitted chat, timing starts at your **last actual message**:
+
+| Contact | When the bot can answer again |
+|---|---|
+| Known customer: they wrote first, or they have an order, lead, booking or payment record | After `HANDOFF_MINUTES` (default **45 minutes**) |
+| Explicitly allowlisted test number | Same short hand-off |
+| Listed friend | After `business.respond.ownerSilenceHours` (default **24 hours**) |
+| Unknown number you wrote to first | **24-hour personal protection** by default. Set `business.respond.ownerFirstUnknown` to `handoff` for short timing instead of `protect`. |
+
+In **Message yourself**, use `.customer <number>` to switch a business chat to short timing, or `.personal <number>` to start personal protection now and use it on future manual replies. For admitted chats, an owner mark takes precedence over the other evidence; absent a mark, an allowlisted test takes precedence over the friends list, and a listed friend takes precedence over automatic customer evidence. A saved contact or an old `.pause` alone is not evidence that someone is a customer.
+
+`.resume <number>` or Live Inbox **Release pause** clears an explicit pause or a short customer hand-off, **not** personal protection. If you mark an owner-first chat `.customer` after the short timer has elapsed, the **next** incoming message is eligible immediately. This does not send a queued reply or clear a separate explicit pause. Worker dashboard, live inbox, and private `.contact <number>` show the effective chat policy, not an estimate. Messages denied by personal protection are not downloaded, transcribed or answered. These rules use observed history (linked-device sends, signed Cloud Business-app echoes or live inbox replies); they cannot infer an unseen WhatsApp conversation. `npm run doctor -- business` explains both timers and warns if `all` is active on the owner’s verified connected number.
 
 **Testing from staff numbers.** The owner in *Message yourself*, or a teammate in their own direct chat with the business, can send `.testmode 10` (1–120 minutes). Only that sender becomes a customer; ordinary messages bypass the owner/team shortcuts. `.testmode off`, expiry or a worker restart restores normal routing. This is real customer routing, **not a sandbox**: use fixture data and a disposable number/tenant for orders, opt-outs and other state-changing tests. The worker dashboard and `npm run doctor -- team` flag repeated staff numbers, shared names and customer contacts that are also staff.
 
@@ -3885,7 +3901,7 @@ The wizard remembers the next step (`wizard_drafts`). Only edited profile fields
 go through the validated atomic writer. Linking, learned documents, model checks
 and sandbox replies are server-attested, not editable completion flags.
 
-Wizard documents use the same `learn` limits as the worker: up to 4 MiB and eight pages, with an extension allowlist.
+Wizard documents use the destination tenant’s owner `learn` limits (default 16 MiB and 64 pages), with an extension allowlist. The CLI setup wizard writes the profile and points to `tenant.js learn` for documents.
 
 ### Connecting WhatsApp
 

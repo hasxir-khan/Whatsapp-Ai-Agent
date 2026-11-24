@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { menuPdf } from './fixtures/menu.js';
 import { isolate } from './helpers.js';
 
 const dataDir = isolate('knowledge');
@@ -105,4 +106,45 @@ test('stats report sources, chunks and bytes', () => {
   assert.equal(typeof stats.sources, 'number');
   assert.equal(typeof stats.chunks, 'number');
   assert.ok(stats.bytes > 0);
+});
+
+
+test('one menu, two paths: chat rejects it; owner learns and retrieves its last item, even after a failed replacement', async () => {
+  const { config } = await import('../src/config/env.js');
+  const { extractText } = await import('../src/services/documents.js');
+  const { ownerDocumentBudget } = await import('../src/config/documentBudget.js');
+  const { validateProfile, setPath } = await import('../src/services/profile.js');
+  const menu = await menuPdf(),
+    file = path.join(dataDir, 'full-menu.pdf');
+  assert.ok(menu.length < 30000);
+  await assert.rejects(extractText(menu, { fileName: 'menu.pdf' }), /page_limit/);
+  fs.writeFileSync(file, menu);
+  const learned = await K.ingestFile(file);
+  assert.ok(learned.chunks >= 30);
+  const { keywordSearch } = await import('../src/services/rag.js');
+  assert.match(keywordSearch('958', 1)[0].text, /SKU-30-18[^\n]+PKR 958/); // unique last price
+  assert.deepEqual(ownerDocumentBudget(), { bytes: 16 * 1048576, pages: 64 });
+  const b = (config.owner.profile.business ||= {});
+  b.knowledgeImport = { maxMiB: 1, maxPages: 29 };
+  try {
+    await assert.rejects(K.ingestFile(file), /page_limit/);
+    fs.writeFileSync(file, Buffer.alloc(1048577));
+    await assert.rejects(K.ingestFile(file), /byte_limit/);
+    assert.equal(
+      db.knowledgeChunks(learned.source).length,
+      learned.chunks,
+      'keep the previous complete index',
+    );
+    for (const bad of [{ maxPages: 0 }, { maxPages: 257 }, { maxMiB: '16' }, { maxMiB: 65 }]) {
+      assert.ok(
+        validateProfile({ business: { knowledgeImport: bad } }).errors.some((e) =>
+          e.includes('knowledgeImport'),
+        ),
+      );
+      assert.throws(() => ownerDocumentBudget(bad));
+    }
+    assert.throws(() => setPath('business.knowledgeImport.maxPages', -1), /knowledgeImport/);
+  } finally {
+    delete b.knowledgeImport;
+  }
 });

@@ -1,3 +1,4 @@
+import { responseState } from './respond.js';
 // src/services/health.js
 // Reliability alerts, for the owner — not for the customer.
 //
@@ -284,7 +285,7 @@ export function slaBreaches(now = new Date(), { minutes = alertSettings().slaMin
     const contact = get('SELECT * FROM contacts WHERE number = ?', [row.number]);
     if (!contact) continue;
     if (contact.is_blocked) continue;
-    if (contact.bot_paused_until && new Date(contact.bot_paused_until) > now) continue;
+    if (responseState(contact.number, now, contact).paused) continue;
     if (get('SELECT 1 AS x FROM growth_optouts WHERE number = ?', [row.number])) continue;
 
     // Business hours: if the message would have been handled while closed, it

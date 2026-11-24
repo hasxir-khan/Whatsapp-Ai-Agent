@@ -4,7 +4,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
 import { uniqueSentences } from '../core/brevity.js';
-import { get, logEvent, run, saveDB } from '../utils/db.js';
+import { get, logEvent, run, saveDB, setContactPaused } from '../utils/db.js';
 import { contactNumber, outboundDenial } from './respond.js';
 
 const context = new AsyncLocalStorage();
@@ -18,9 +18,21 @@ const turnFor = (jid) => {
   const t = context.getStore();
   return t && (jid === t.jid || contactNumber(jid) === t.number) ? t : null;
 };
+// Only the turn that executed the handoff tool may send its final acknowledgement
+// through that exact pause. An actual owner turn or a roster exclusion still wins.
+export function pauseForToolHandoff(number, until) {
+  setContactPaused(number, until);
+  const turn = context.getStore();
+  if (turn?.number === number) turn.toolPause = until;
+}
 export function assertMaySend(jid) {
   const turn = turnFor(jid);
-  const reason = outboundDenial(jid, { number: turn?.number, now: turn?.clock(), customer: !!turn });
+  const reason = outboundDenial(jid, {
+    number: turn?.number,
+    now: turn?.clock(),
+    customer: !!turn,
+    toolPause: turn?.toolPause,
+  });
   if (reason)
     throw Object.assign(new Error('contact_protected'), { code: 'contact_protected', permanent: true });
 }
@@ -56,7 +68,9 @@ function acknowledgementUnknown(err) {
     err?.deliveryUnknown ||
     err?.name === 'AbortError' ||
     err?.name === 'TimeoutError' ||
-    /timed? ?out|econnreset|epipe|acknowledg(?:e?ment)? lost/i.test(`${err?.code || ''} ${err?.message || ''}`)
+    /timed? ?out|econnreset|epipe|acknowledg(?:e?ment)? lost/i.test(
+      `${err?.code || ''} ${err?.message || ''}`,
+    )
   );
 }
 export async function atCustomerWire(jid, send) {

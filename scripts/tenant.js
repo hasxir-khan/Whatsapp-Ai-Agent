@@ -543,7 +543,7 @@ function cmdLearn(slug, target, flags) {
       ENABLE_WEB: 'false',
     },
   });
-  process.exit(child.status || 0);
+  process.exit(child.status ?? 1);
 }
 
 function cmdIndexImages(slug, flags) {

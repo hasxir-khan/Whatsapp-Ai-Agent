@@ -390,7 +390,7 @@ import { tenantControls } from './controls.js';
       { key: 'payment.bank.number', label: 'Account number', help: 'Kept in your own profile, never sent to a model.' },
     ],
     documents: [
-      { key: 'documents', label: 'Documents', type: 'file', help: 'PDF, DOCX, TXT or CSV, up to 4 MiB.' },
+      { key: 'documents', label: 'Documents', type: 'file', help: 'PDF, DOCX, TXT or CSV.' },
     ],
     agents: [],
     connect: [],
@@ -432,6 +432,7 @@ import { tenantControls } from './controls.js';
         var upload = el('button', { disabled: !d.canEdit, type: 'button', text: 'Upload' });
         upload.addEventListener('click', async function () {
           if (!file.files || !file.files[0]) return say('Choose a file first.', 'bad');
+          if (file.files[0].size > d.importBudget.bytes) return say('That file exceeds this assistant’s import limit.', 'bad');
           upload.disabled = true;
           var res = await fetch('/api/platform/tenants/' + state.slug + '/documents', {
             method: 'POST',
@@ -448,7 +449,7 @@ import { tenantControls } from './controls.js';
         });
         box.appendChild(el('label', { text: field.label }));
         box.appendChild(el('div', { class: 'row' }, [file, upload]));
-        box.appendChild(el('p', { class: 'small', text: field.help }));
+        box.appendChild(el('p', { class: 'small', text: field.help + ' Up to ' + d.importBudget.bytes / 1048576 + ' MiB and ' + d.importBudget.pages + ' pages.' }));
         var docs = (d.draft.documents || []);
         docs.forEach(function (doc) {
           box.appendChild(el('div', { class: 'doc', text: doc.name + ' · ' + Math.round(doc.bytes / 1024) + ' KB' + (doc.chunks ? ' · ' + doc.chunks + ' chunks' : '') }));

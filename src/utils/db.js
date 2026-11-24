@@ -42,7 +42,12 @@ CREATE TABLE IF NOT EXISTS contacts (
   spam_score        INTEGER DEFAULT 0,
   is_blocked        INTEGER DEFAULT 0,
   bot_paused_until  TEXT,
-  last_manual_at    TEXT,                    -- personal-chat protection, independent of pause/resume
+  last_manual_at    TEXT,                    -- actual owner turn; do not overwrite on release
+  first_turn        TEXT,                    -- user or owner, survives history pruning
+  first_turn_at     TEXT,
+  reply_mark        TEXT,                    -- explicit owner classification: customer | personal
+  reply_mark_at     TEXT,
+  released_manual_at TEXT,                   -- the particular short hand-off released by the owner
   tone              TEXT,                   -- formal | casual | neutral
   assigned_to       TEXT,                   -- team member handling this chat
   assigned_at       TEXT,
@@ -512,6 +517,7 @@ CREATE TABLE IF NOT EXISTS bookings (
   key         TEXT,
   created_at  TEXT
 );
+CREATE INDEX IF NOT EXISTS idx_bookings_chat ON bookings(chat);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_bookings_key ON bookings(key);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_bookings_slot ON bookings(service, date, time)
   WHERE status = 'booked';
@@ -529,6 +535,7 @@ CREATE TABLE IF NOT EXISTS orders (
   key         TEXT,
   created_at  TEXT
 );
+CREATE INDEX IF NOT EXISTS idx_orders_chat ON orders(chat);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_orders_key ON orders(key);
 -- What the customer has actually paid so far. A partial payment leaves the
 -- order open with the remainder due, so the number has to live on the order.
@@ -864,6 +871,20 @@ function migrate() {
     db.run('ALTER TABLE contacts ADD COLUMN last_manual_at TEXT');
     db.run("UPDATE contacts SET last_manual_at=(SELECT MAX(created_at) FROM messages WHERE messages.number=contacts.number AND role='owner')");
   }
+  if (!columns('contacts').includes('first_turn')) {
+    // Old installs have chat history and/or an echo timestamp. Neither a
+    // contact row nor an explicit pause tells us who wrote first.
+    db.run('ALTER TABLE contacts ADD COLUMN first_turn TEXT');
+    db.run('ALTER TABLE contacts ADD COLUMN first_turn_at TEXT');
+    db.run(`UPDATE contacts SET (first_turn, first_turn_at) = (
+      SELECT role, created_at FROM messages WHERE number=contacts.number
+        AND role IN ('owner','user') ORDER BY created_at, id LIMIT 1)`);
+    db.run(`UPDATE contacts SET first_turn='owner', first_turn_at=last_manual_at
+      WHERE last_manual_at IS NOT NULL AND (first_turn_at IS NULL OR last_manual_at < first_turn_at)`);
+  }
+  add('contacts', 'reply_mark', 'TEXT');
+  add('contacts', 'reply_mark_at', 'TEXT');
+  add('contacts', 'released_manual_at', 'TEXT');
   db.run('UPDATE admin_audit SET ip=NULL WHERE ip IS NOT NULL');
   add('calls', 'video', 'INTEGER DEFAULT 0');
   add('calls', 'outcome', 'TEXT');
@@ -1221,10 +1242,23 @@ export function countContacts() {
 // ════════════════════════════════════════════════════════════
 // Messages
 // ════════════════════════════════════════════════════════════
+// Called on admitted ingress, before asynchronous media/model work. A late
+// linked-device echo can predate it; equal timestamps keep arrival order.
+export function noteFirstTurn(number, role, iso) {
+  run(`UPDATE contacts SET first_turn=?, first_turn_at=? WHERE number=?
+    AND (first_turn_at IS NULL OR first_turn_at>?)`, [role, iso, number, iso]);
+}
+
 export function saveMessage(number, role, content, kind = 'text', meta = null, at = new Date()) {
   run(
     'INSERT INTO messages (number, role, kind, content, meta, created_at) VALUES (?, ?, ?, ?, ?, ?)',
     [number, role, kind, String(content ?? ''), meta ? JSON.stringify(meta) : null, at.toISOString()]
+  );
+  // Direct writes (e.g. imported history) may not have an ingress marker.
+  // Never replace one with the wall clock of a delayed transcript or draft.
+  if (role === 'owner' || role === 'user') run(
+    'UPDATE contacts SET first_turn=?,first_turn_at=? WHERE number=? AND first_turn IS NULL',
+    [role, at.toISOString(), number]
   );
   saveDB(); // do not return a stored message that exists only in WASM memory
 }

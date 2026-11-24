@@ -93,7 +93,9 @@ test('owner replying manually pauses the bot in that chat', async () => {
   });
 
   const contact = db.getContact(manual.number);
-  assert.ok(contact.bot_paused_until, 'chat should be paused after owner replies');
+  const { responseState } = await import('../src/services/respond.js');
+  assert.equal(responseState(contact.number).reason, 'owner-first unknown');
+  assert.ok(responseState(contact.number).pausedUntil, 'chat should be paused after owner replies');
 
   const before = sock.sent.length;
   await handleIncoming(sock, incomingMessage('Any update on my proposal?', {key:{remoteJid:manual.jid, id:'paused-customer'}}));
@@ -110,7 +112,7 @@ test('.resume releases an explicit pause but does not erase manual activity', as
     key: { remoteJid: manual.jid, fromMe: true, id: 'OWNER-2' },
     message: { conversation: `.resume ${manual.number}` },
   });
-  await waitFor(() => sock.sent.some((m) => /back on/i.test(m.payload.text || '')));
+  await waitFor(() => sock.sent.some((m) => /24h personal protection/i.test(m.payload.text || '')));
   assert.equal(db.getContact(manual.number).bot_paused_until, null);
   assert.ok(db.getContact(manual.number).last_manual_at);
 });

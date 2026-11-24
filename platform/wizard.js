@@ -11,6 +11,7 @@ import {entitlementsFor} from './billing/subscriptions.js';
 // A draft is written after *every* step (the customer can close the tab), and
 // the step number is kept so the browser can resume where it left off.
 
+import { ownerDocumentBudget } from '../src/config/documentBudget.js';
 import { draftMetadata } from './draftMetadata.js';
 import { get, run, flush } from './db.js';
 import { tenantForAccount, isTenantOwner, mergeWizardIntoProfile } from './provisioning.js';
@@ -194,7 +195,7 @@ export function saveStep(slug, accountId, { step, patch = {}, now = Date.now() }
 
 /**
  * Documents go through `learn` exactly as they do in the admin panel: the same
- * 4 MiB limit, the same extension whitelist, the same pipeline.
+ * tenant import budget, the same extension whitelist, the same pipeline.
  */
 export const addDocument = (slug, accountId, opts) => withWorker(slug, () => learnWhileStopped(slug, accountId, opts));
 async function learnWhileStopped(slug, accountId, { name, buffer, now = Date.now() } = {}) {
@@ -217,7 +218,7 @@ async function learnWhileStopped(slug, accountId, { name, buffer, now = Date.now
       error: saved.reason,
       message:
         saved.reason === 'too_large'
-          ? 'That file is bigger than 4 MiB.'
+          ? `That file is bigger than ${saved.limit / 1048576} MiB.`
           : saved.reason === 'type_not_allowed'
             ? `Allowed types: ${(saved.allowed || []).join(', ')}`
             : 'That file could not be read.',
@@ -231,7 +232,7 @@ async function learnWhileStopped(slug, accountId, { name, buffer, now = Date.now
     return { ok: false, status: 500, error: 'ingest_failed', message: 'The document could not be learned.' };
   }
   if (!ingested?.ok) {
-    return { ok: false, status: 400, error: 'ingest_failed', message: 'The document was saved but could not be learned. Check its contents.' };
+    return { ok: false, status: 400, error: ingested?.reason || 'ingest_failed', message: ingested?.reason === 'page_limit' ? 'That document exceeds the configured owner import page limit.' : 'The document was saved but could not be learned. Check its contents.' };
   }
 
   const documents = [...sofar, { name: saved.name, bytes: saved.bytes, at: new Date(Number(now)).toISOString(), chunks: ingested.chunks || null }];
@@ -333,6 +334,7 @@ export function wizardState(slug, accountId) {
       plan_id: tenant.plan_id, link_status: tenant.link_status, provision_step: tenant.provision_step,
       provision_error: tenant.provision_error, trial_ends_at: tenant.trial_ends_at,
     },
+    importBudget: ownerDocumentBudget(b.knowledgeImport),
     role: membership.member_role,
     steps: STEPS,
     step: draft.step,

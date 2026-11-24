@@ -1,3 +1,4 @@
+import { ownerDocumentBudget } from '../config/documentBudget.js';
 import { readConfigJson } from '../config/json.js';
 import {workerAccess} from './billingLease.js';
 // src/services/profile.js
@@ -493,6 +494,9 @@ export function setPath(dotted, value) {
     if (check.errors.length) throw new Error(check.errors[0]);
   }
 
+  if (parts[0] === 'business' && (parts.length === 1 || parts[1] === 'knowledgeImport'))
+    ownerDocumentBudget(deepMerge(profile(), patch).business?.knowledgeImport);
+
   if (parts[0] === 'business' && (parts.length === 1 || parts[1] === 'respond')) {
     const next = deepMerge(profile(), patch);
     const { errors } = respondPolicy(next.business?.respond, next.owner?.friends);
@@ -589,6 +593,7 @@ export function validateProfile(p = profile(), decisionContext) {
   decisionsCheck.warnings.forEach((w) => push(warnings, w));
 
   const b = p.business || {};
+  try { ownerDocumentBudget(b.knowledgeImport); } catch (err) { errors.push(err.message); }
   if (b.respond !== undefined) errors.push(...respondPolicy(b.respond, p.owner?.friends).errors);
   for (const key of ['name', 'type', 'city', 'hours']) {
     if (!b[key]) push(warnings, `business.${key} is empty — the bot will stay vague about it`);
