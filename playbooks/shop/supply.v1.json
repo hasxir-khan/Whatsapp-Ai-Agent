@@ -1,0 +1,42 @@
+{
+  "id": "shop-supply",
+  "version": 1,
+  "industry": "shop",
+  "topic": "supply",
+  "appliesWhen": {
+    "stages": [
+      "advisor"
+    ],
+    "intents": [
+      "restock",
+      "supplier"
+    ]
+  },
+  "requiredFacts": [],
+  "steps": [
+    "Count usable stock, confirm supplier lead time and check stock by variant and supplier pack size.",
+    "Track each size and colour separately. Check the supplier’s minimum pack before restocking.",
+    "Compare expected usage during lead time with stock on hand. A reorder point is not an order."
+  ],
+  "wording": {
+    "en": "What quantity do you need? We can check availability before you decide.",
+    "roman-ur": "Kitni miqdaar chahiye? Faislay se pehle dastiyabi dekh lete hain.",
+    "ur": "کتنی مقدار چاہیے؟ فیصلے سے پہلے دستیابی دیکھ لیتے ہیں۔"
+  },
+  "neverSay": [
+    "No fabricated scarcity, testimonials, comparisons or savings.",
+    "No unlisted price, promise or policy exception."
+  ],
+  "author": "Project editorial draft",
+  "reviewer": null,
+  "status": "draft",
+  "approval": null,
+  "changelog": [
+    "v1: Original working draft; awaiting independent industry and language review."
+  ],
+  "guidance": {
+    "en": "Count saleable units by size and colour, excluding returns on hold. Check pack size before a reorder.",
+    "roman-ur": "Size aur rang ke mutabiq bikne wala stock ginein, ruki hui wapsi alag rakhein. Dobara mangwane se pehle pack dekhein.",
+    "ur": "سائز اور رنگ کے مطابق فروخت کے قابل ذخیرہ گنیں، رکی ہوئی واپسی الگ رکھیں۔ دوبارہ منگوانے سے پہلے پیک دیکھیں۔"
+  }
+}

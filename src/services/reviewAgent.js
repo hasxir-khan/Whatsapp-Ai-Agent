@@ -1,3 +1,4 @@
+import { eligiblePlaybook } from '../playbooks/runtime.js';
 // src/services/reviewAgent.js
 // The review and referral agent (features.reviewAgent).
 //
@@ -60,6 +61,8 @@ export function buildAsk({ contact = {}, kind = 'booking', lang = null } = {}) {
   const code = lang || contact.language || 'en';
   const name = firstName(contact);
   const hi = name ? `Hi ${name}` : 'Hi';
+  const play = eligiblePlaybook({ stage: 'completed', intent: kind, lang: code });
+  if (play) return play.text;
   const what = kind === 'order' ? 'your order' : 'your visit';
 
   if (code === 'ur') {

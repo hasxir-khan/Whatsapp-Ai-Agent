@@ -33,6 +33,8 @@ process.once('message', async (m) => {
     const { boot } = await import('../../src/boot.js'),
       { botState: s } = await import('../../src/state.js');
     const { get, all } = await import('../../src/utils/db.js');
+    const { featureOn } = await import('../../src/services/profile.js');
+    const advisorEnabled = () => initialized && !stopping && process.env.TENANT_WORKER_MODE !== 'link' && featureOn('advisor');
     const { keyStatus, PROVIDERS } = await import('../../src/services/keyChain.js');
     let last = null,
       alerts = [],
@@ -57,6 +59,7 @@ process.once('message', async (m) => {
       const providers = Object.fromEntries(PROVIDERS.map((k) => [k, keyStatus(k).map((slot) => slot.state)]));
       process.send({
         type: 'state',
+        ...(advisorEnabled() ? { advisor: true } : {}),
         status: s.status,
         last,
         alerts,
@@ -74,6 +77,19 @@ process.once('message', async (m) => {
     });
     process.send({ type: 'db-ready' });
     initialized = true;
+    process.on('message', async m => {
+      if (m?.op !== 'advisor' || typeof m.id !== 'string') return;
+      let result = { status: 404, error: 'advisor_off' };
+      if (advisorEnabled()) {
+        try {
+          const { dashboardRequest } = await import('../../src/advisor/dashboard.js');
+          result = await dashboardRequest(m.body);
+        } catch {
+          result = { status: 503, error: 'advisor_unavailable' };
+        }
+      }
+      if (process.connected) process.send({ type: 'advisor-result', id: m.id, result });
+    });
     report();
   } catch (e) {
     process.send?.(

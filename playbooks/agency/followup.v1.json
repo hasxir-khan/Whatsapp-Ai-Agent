@@ -1,0 +1,43 @@
+{
+  "id": "agency-followup",
+  "version": 1,
+  "industry": "agency",
+  "topic": "followup",
+  "appliesWhen": {
+    "stages": [
+      "quiet",
+      "advisor"
+    ],
+    "intents": [
+      "followup",
+      "final"
+    ]
+  },
+  "requiredFacts": [],
+  "steps": [
+    "Check consent and the last open question before drafting.",
+    "Ask if the brief still needs a scoped estimate; do not claim a production slot was booked.",
+    "A final nudge must make stopping easy. Never restart a closed thread to test wording."
+  ],
+  "wording": {
+    "en": "Would another detail help, or shall we leave it here?",
+    "roman-ur": "Koi aur tafseel chahiye ya baat yahin rehne dein?",
+    "ur": "کیا مزید تفصیل چاہیے یا بات یہیں رہنے دیں؟"
+  },
+  "neverSay": [
+    "No fabricated scarcity, testimonials, comparisons or savings.",
+    "No unlisted price, promise or policy exception."
+  ],
+  "author": "Project editorial draft",
+  "reviewer": null,
+  "status": "draft",
+  "approval": null,
+  "changelog": [
+    "v1: Original working draft; awaiting independent industry and language review."
+  ],
+  "guidance": {
+    "en": "With permission, ask which approval or asset is outstanding. A quiet lead is not acceptance of the proposal.",
+    "roman-ur": "Ijazat se poochhein kaunsi manzoori ya file baqi hai. Khamoshi ko proposal ki qabooliyat na samjhein.",
+    "ur": "اجازت سے پوچھیں کون سی منظوری یا فائل باقی ہے۔ خاموشی کو تجویز کی قبولیت نہ سمجھیں۔"
+  }
+}

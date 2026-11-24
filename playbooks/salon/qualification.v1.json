@@ -1,0 +1,43 @@
+{
+  "id": "salon-qualification",
+  "version": 1,
+  "industry": "salon",
+  "topic": "qualification",
+  "appliesWhen": {
+    "stages": [
+      "lead",
+      "advisor"
+    ],
+    "intents": [
+      "qualify",
+      "funnel"
+    ]
+  },
+  "requiredFacts": [],
+  "steps": [
+    "Ask about service and preferred time; note only what the buyer volunteers.",
+    "Ask which service and how much time the guest has; do not diagnose a skin or scalp condition.",
+    "Distinguish a request for details from a request to order."
+  ],
+  "wording": {
+    "en": "What service and preferred time would work for you?",
+    "roman-ur": "Aap ke liye kaun sa service aur pasandeeda waqt munasib hai?",
+    "ur": "آپ کے لیے کون سا سروس اور پسندیدہ وقت مناسب ہے؟"
+  },
+  "neverSay": [
+    "No fabricated scarcity, testimonials, comparisons or savings.",
+    "No unlisted price, promise or policy exception."
+  ],
+  "author": "Project editorial draft",
+  "reviewer": null,
+  "status": "draft",
+  "approval": null,
+  "changelog": [
+    "v1: Original working draft; awaiting independent industry and language review."
+  ],
+  "guidance": {
+    "en": "Ask for the service and preferred time. Confirm chair and stylist availability before offering a slot.",
+    "roman-ur": "Service aur pasandeeda waqt poochhein. Slot dene se pehle chair aur stylist ki dastiyabi tasdeeq karein.",
+    "ur": "خدمت اور پسندیدہ وقت پوچھیں۔ وقت دینے سے پہلے کرسی اور کاریگر کی دستیابی تصدیق کریں۔"
+  }
+}

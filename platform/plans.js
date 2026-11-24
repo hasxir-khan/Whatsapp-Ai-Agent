@@ -34,7 +34,7 @@ import { recordAudit, notify } from './audit.js';
 export const PREMIUM_FEATURES = new Set([
   'bookingAgent', 'followUpAgent', 'growthApproval', 'analystAgent', 'closerAgent',
   'reviewAgent', 'reactivationAgent', 'contentAgent', 'visualSearch', 'pdfInvoices',
-  'selfHealing', 'multiAgent', 'marketingAgents', 'businessBrain', 'reasoning',
+  'selfHealing', 'multiAgent', 'marketingAgents', 'businessBrain', 'reasoning', 'playbooks', 'advisor',
   'sourceLinks', 'mcpTools', 'mcpWriteTools', 'cloudApi', 'liveInbox', 'conversationControl',
 ]);
 
@@ -117,6 +117,7 @@ export function applyEntitlements(slug, planId = null) {
   const current = readTenantEnv(slug);
   const writes = {
     PLAN_ID: plan.id,
+    TENANT_ADVISOR_FEATURES: plan.features.filter(f => ['advisor', 'playbooks'].includes(f)).join(','),
     TENANT_REPORT_DAYS: String(retention(plan)),
     TENANT_DAILY_LLM_CALLS: String(plan.limits.llm_calls_day || 0),
     TENANT_MAX_CONVERSATIONS: String(plan.limits[CONVERSATION_LIMIT_KEY] || 0),
@@ -161,6 +162,8 @@ export function applyEntitlements(slug, planId = null) {
     let dirty = false;
     const want = {};
     for (const key of PREMIUM_FEATURES) {
+      // An entitlement is permission, not consent to turn on these features.
+      if (['advisor', 'playbooks'].includes(key) && (allowed.has(key) || profile.features[key] !== true)) continue;
       const value = allowed.has(key);
       if (profile.features[key] !== value) {
         want[key] = value;

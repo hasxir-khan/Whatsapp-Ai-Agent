@@ -1,0 +1,44 @@
+{
+  "id": "agency-terms",
+  "version": 1,
+  "industry": "agency",
+  "topic": "terms",
+  "appliesWhen": {
+    "stages": [
+      "advisor"
+    ],
+    "intents": [
+      "payments",
+      "receivables"
+    ]
+  },
+  "requiredFacts": [
+    "policy.paymentTerms"
+  ],
+  "steps": [
+    "Separate recorded receipts from proof awaiting review.",
+    "Reconcile each milestone against owner-confirmed receipts. Written due dates may differ by milestone.",
+    "State only the written payment terms; agree a due date before describing a balance as overdue."
+  ],
+  "wording": {
+    "en": "Our written payment terms are: {{policy.paymentTerms}}. Which part would you like clarified?",
+    "roman-ur": "Hamari likhi hui adaigi ki sharaait: {{policy.paymentTerms}}. Kis baat ki wazahat chahiye?",
+    "ur": "ہماری تحریری ادائیگی کی شرائط: {{policy.paymentTerms}}۔ کس بات کی وضاحت چاہیے؟"
+  },
+  "neverSay": [
+    "No fabricated scarcity, testimonials, comparisons or savings.",
+    "No unlisted price, promise or policy exception."
+  ],
+  "author": "Project editorial draft",
+  "reviewer": null,
+  "status": "draft",
+  "approval": null,
+  "changelog": [
+    "v1: Original working draft; awaiting independent industry and language review."
+  ],
+  "guidance": {
+    "en": "Match milestone acceptance, invoice and confirmed receipts. Ask for the agreed due date before calling a balance late.",
+    "roman-ur": "Marhalay ki manzoori, invoice aur tasdeeq shuda raseed milayein. Baqaya dair se kehne se pehle tai tareekh poochhein.",
+    "ur": "مرحلے کی منظوری، بل اور تصدیق شدہ رسید ملائیں۔ بقایا کو تاخیر کہنے سے پہلے طے شدہ تاریخ پوچھیں۔"
+  }
+}

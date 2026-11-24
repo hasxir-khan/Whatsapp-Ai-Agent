@@ -317,6 +317,14 @@ async function refresh() {
   const gen = generation,
     r = await api('status');
   if (gen !== generation) return;
+  const advisor = el('local-advisor');
+  if (r.advisor && !advisor.firstChild) {
+    const { advisorPanel } = await import('/platform/advisor-panel.js');
+    if (gen !== generation) return;
+    advisor.append(advisorPanel(body => api('advisor', body)));
+  }
+  if (!r.advisor) advisor.replaceChildren();
+  advisor.hidden = !r.advisor;
   checklist(r.checklist);
   recovery(r.database);
   for (const btn of document.querySelectorAll(
@@ -391,6 +399,7 @@ async function screen() {
   el('auth').hidden = ready;
   el('logout').hidden = !ready;
   if (!ready) {
+    el('local-advisor').replaceChildren();
     el('auth-heading').textContent = me.needsPassword ? 'Create your local owner password' : 'Owner sign-in';
     el('auth-hint').textContent = me.needsPassword
       ? 'Choose at least ten characters. No email or verification code is needed.'

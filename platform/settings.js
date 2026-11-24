@@ -78,6 +78,9 @@ export function setPath(object, dotted, value) {
  * limit) that must be present before the setting can be changed.
  */
 export const SETTINGS = [
+  ...['advisor','playbooks'].map(f => ({id:'features.'+f, path:'features.'+f, group:'business', label:f==='advisor'?'Owner business advisor':'Approved industry playbooks', type:'bool', requires:f})),
+  {id:'advisor.minRecords',path:'advisor.minRecords',group:'business',label:'Minimum distinct conversations for advice',type:'int',min:1,max:10000,requires:'advisor'},
+  {id:'advisor.dailyCalls',path:'advisor.dailyCalls',group:'business',label:'Advisor model attempts per UTC day',type:'int',min:0,max:100,requires:'advisor'},
   { id: 'bot.firstReplyDisclosure', path: 'bot.firstReplyDisclosure', group: 'conversation', label: 'Introduce the AI assistant in the first reply to a new contact (matched language)', type: 'bool' },
   // ── conversation control ──────────────────────────────────
   ...[['en','English'],['ur','Urdu'],['roman-ur','Roman Urdu'],['ar','Arabic']].map(([code,language]) => ({

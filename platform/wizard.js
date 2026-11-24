@@ -327,6 +327,8 @@ export function wizardState(slug, accountId) {
   let p = {};
   try { p = readTenantProfile(slug); } catch { /* provisioning may have failed */ }
   const b = p.business || {};
+  const editable = membership.member_role === 'owner';
+  const items = Array.isArray(p.catalog) ? p.catalog : p.catalog?.items || [];
   return {
     ok: true,
     tenant: {
@@ -339,12 +341,14 @@ export function wizardState(slug, accountId) {
     steps: STEPS,
     step: draft.step,
     draft: { template: tenant.template, business: { name: b.name, type: b.type, hours: b.hours, city: b.city, languages: b.languages, tone: p.tone?.style },
-      catalog: p.catalog?.items || [], faqs: p.faqs || [], payment: membership.member_role === 'owner' ? b.payment || {} : {}, documents: membership.member_role === 'owner' ? draft.data.documents || [] : [] },
+      catalog: editable ? items : items.map(({ cost, ...visible }) => visible),
+      faqs: p.faqs || [], payment: editable ? b.payment || {} : {}, documents: editable ? draft.data.documents || [] : [] },
     updated_at: draft.updated_at,
     templates,
     help: helpTexts(),
     entitlements: { agents: agentLimit, plan: tenant.plan_id },
-    canEdit: membership.member_role === 'owner',
+    ...(editable && p.features?.advisor === true ? { advisor: true } : {}),
+    canEdit: editable,
   };
 }
 

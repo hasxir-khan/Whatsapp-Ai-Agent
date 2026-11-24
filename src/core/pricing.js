@@ -21,6 +21,15 @@ const ADDONS = () => {
 };
 const MAX_DISCOUNT = () => maxDiscountPercent();
 
+/** Catalog list price, before location, quotation or discounts. A one-sided
+ * range is not a fixed price. Keep the original decimal for money arithmetic. */
+export function fixedCatalogPrice(raw) {
+  const fixed = raw.price ?? raw.amount ?? raw.fee;
+  if (fixed != null) return fixed;
+  const lo = raw.min ?? raw.priceMin ?? raw.from, hi = raw.max ?? raw.priceMax ?? raw.to;
+  return lo != null && hi != null && String(lo) === String(hi) ? lo : null;
+}
+
 const slug = (s) => String(s || '').toLowerCase();
 
 function blobOf(fields = {}) {

@@ -26,6 +26,7 @@ const assets = fileURLToPath(new URL('./public/', import.meta.url));
 const files = new Map([
   ['/platform/app', ['index.html', 'text/html']],
   ['/platform/local.js', ['app.js', 'text/javascript']],
+  ['/platform/advisor-panel.js', ['../../public/advisor-panel.js', 'text/javascript']],
   ['/platform/local.css', ['local.css', 'text/css']],
 ]);
 const headers = {
@@ -216,6 +217,15 @@ export async function startControl({
           });
         if (!post && op === 'settings') return emit(200, readSettings(l, env));
         need(post, 'Not found.', 404);
+        if (op === 'advisor') {
+          need(!closing && sup.advisor, 'Advisor unavailable.', 404);
+          need(auth.read(req)?.id === s.id, 'Sign in again.', 401);
+          need(rateLimit('local.advisor.' + ip, { max: 30, windowMs: 60000 }).ok, 'Advisor rate limit.', 429);
+          const { localAdvisor } = await import('./advisor.js');
+          const r = await localAdvisor(sup, body);
+          need(auth.read(req)?.id === s.id, 'Sign in again.', 401);
+          return emit(r.status, r);
+        }
         const result = await sup.serial(async () => {
           need(!closing, 'Controller stopping.', 503);
           if (op !== 'stop') sup.assertFree();

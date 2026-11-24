@@ -1,0 +1,44 @@
+{
+  "id": "shop-feedback",
+  "version": 1,
+  "industry": "shop",
+  "topic": "feedback",
+  "appliesWhen": {
+    "stages": [
+      "completed",
+      "advisor"
+    ],
+    "intents": [
+      "order",
+      "booking",
+      "review"
+    ]
+  },
+  "requiredFacts": [],
+  "steps": [
+    "Ask for honest feedback after fulfilment, regardless of sentiment.",
+    "Invite feedback about fit or collection without offering a reward for praise.",
+    "Record the response; do not write a review for the customer or tie a reward to praise."
+  ],
+  "wording": {
+    "en": "How did it go? An honest rating would help us understand your experience.",
+    "roman-ur": "Tajurba kaisa raha? Aap ki sachchi rating se hamein samajhne mein madad milegi.",
+    "ur": "تجربہ کیسا رہا؟ آپ کی دی ہوئی درجہ بندی سے ہمیں سمجھنے میں مدد ملے گی۔"
+  },
+  "neverSay": [
+    "No fabricated scarcity, testimonials, comparisons or savings.",
+    "No unlisted price, promise or policy exception."
+  ],
+  "author": "Project editorial draft",
+  "reviewer": null,
+  "status": "draft",
+  "approval": null,
+  "changelog": [
+    "v1: Original working draft; awaiting independent industry and language review."
+  ],
+  "guidance": {
+    "en": "Ask whether the item matched its listing and the handover worked. Do not trade a return or exchange for a rating.",
+    "roman-ur": "Poochhein kya cheez listing ke mutabiq thi aur hawalgi theek hui. Wapsi ya tabdeeli ko rating se na jorein.",
+    "ur": "پوچھیں کیا شے درج تفصیل کے مطابق تھی اور حوالگی ٹھیک ہوئی۔ واپسی یا تبدیلی کو درجہ بندی سے نہ جوڑیں۔"
+  }
+}

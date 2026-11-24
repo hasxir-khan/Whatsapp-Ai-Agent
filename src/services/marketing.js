@@ -1,3 +1,4 @@
+import { marginRoom } from '../advisor/math.js';
 import { responseState } from './respond.js';
 // src/services/marketing.js
 // Phase 6 Part 2 — the marketing team.
@@ -190,7 +191,13 @@ export function configNumbers() {
     else if (Array.isArray(value)) value.forEach(walk);
     else if (typeof value === 'object') Object.values(value).forEach(walk);
   };
-  walk(p.catalog);
+  // Being an owner input does not make a unit cost a public price claim.
+  const catalog = Array.isArray(p.catalog) ? p.catalog : p.catalog?.items;
+  for (const raw of arr(catalog)) {
+    if (!raw || typeof raw !== 'object') continue;
+    const { cost, restock, ...item } = raw;
+    walk(item);
+  }
   walk(p.policies);
   walk(p.business);
   walk(p.marketing);
@@ -290,15 +297,23 @@ function businessName() {
   return str(business()?.name) || 'the business';
 }
 
-export function discountCap() {
+export function configuredDiscountCap() {
   const p = profile() || {};
-  const raw = p.policies?.maxDiscountPercent ?? p.marketing?.maxDiscountPercent ?? business()?.maxDiscountPercent;
-  const n = Number(raw);
+  return p.policies?.maxDiscountPercent ?? p.marketing?.maxDiscountPercent ?? business()?.maxDiscountPercent;
+}
+export function discountCap() {
+  const n = Number(configuredDiscountCap());
   return Number.isFinite(n) && n > 0 ? n : 0;
 }
 
 /** Highest percentage the catalogue can afford, from real cost data. */
-export function marginCeiling() {
+export function marginCeiling(fixedMinorItems = null) {
+  // New owner-only calculations can supply exact minor units (including a
+  // known zero cost). Leave the historical marketing calculation untouched.
+  if (fixedMinorItems) {
+    const ceilings = fixedMinorItems.map(i => marginRoom(i.price, i.cost, 10000)).filter(n => n !== null);
+    return ceilings.length ? Math.floor(Math.min(...ceilings) / 100) : null;
+  }
   const items = catalogItems(20).filter((i) => i.price > 0 && i.cost > 0);
   if (!items.length) return null;
   const margins = items.map((i) => ((i.price - i.cost) / i.price) * 100);

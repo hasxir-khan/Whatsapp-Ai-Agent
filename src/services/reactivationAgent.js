@@ -1,3 +1,4 @@
+import { eligiblePlaybook } from '../playbooks/runtime.js';
 import { responseState } from './respond.js';
 // src/services/reactivationAgent.js
 // The reactivation agent (features.reactivationAgent).
@@ -180,6 +181,8 @@ export function policyLine() {
 export function buildReactivation({ contact = {}, segment = 'past', kind = null, lang = null } = {}) {
   const code = lang || contact.language || 'en';
   const name = firstName(contact);
+  const play = eligiblePlaybook({ stage: 'dormant', intent: segment, lang: code });
+  if (play) return play.text;
   const offer = offerLine();
   const policy = policyLine();
   const hello = name ? `Hi ${name}` : 'Hi';

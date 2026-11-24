@@ -1,0 +1,43 @@
+{
+  "id": "generic-qualification",
+  "version": 1,
+  "industry": "generic",
+  "topic": "qualification",
+  "appliesWhen": {
+    "stages": [
+      "lead",
+      "advisor"
+    ],
+    "intents": [
+      "qualify",
+      "funnel"
+    ]
+  },
+  "requiredFacts": [],
+  "steps": [
+    "Ask about need and timing; note only what the buyer volunteers.",
+    "Identify the decision the customer is trying to make before asking for contact details.",
+    "Distinguish a request for details from a request to order."
+  ],
+  "wording": {
+    "en": "What need and timing would work for you?",
+    "roman-ur": "Aap ke liye kaun sa zaroorat aur waqt munasib hai?",
+    "ur": "آپ کے لیے کون سا ضرورت اور وقت مناسب ہے؟"
+  },
+  "neverSay": [
+    "No fabricated scarcity, testimonials, comparisons or savings.",
+    "No unlisted price, promise or policy exception."
+  ],
+  "author": "Project editorial draft",
+  "reviewer": null,
+  "status": "draft",
+  "approval": null,
+  "changelog": [
+    "v1: Original working draft; awaiting independent industry and language review."
+  ],
+  "guidance": {
+    "en": "Ask about the need before suggesting an item.",
+    "roman-ur": "Item batane se pehle zaroorat poochein.",
+    "ur": "شے تجویز کرنے سے پہلے ضرورت پوچھیں۔"
+  }
+}

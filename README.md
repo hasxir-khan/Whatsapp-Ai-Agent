@@ -4369,6 +4369,24 @@ These are pseudonyms, not anonymous records. Protect `platform.db` and its backu
 | Fleet usage | Sum of retained tenant-local daily usage rollups by provider. Retention may differ by tenant. |
 <!-- /dashboard-definitions -->
 
+## Playbooks and the Business Advisor
+
+Ask a private question in **Message yourself**, e.g. `.pricing Lunch tray` or `.advise Why are enquiries not turning into orders?`. The advisor reads your own records. It can prepare a draft, but **cannot send a message, change a price, place an order or charge anyone**. No model key is needed for the calculations.
+
+Both switches are **off by default**: `features.advisor` enables the owner commands and dashboard; `features.playbooks` enables reviewed industry guidance and customer wording. An entitlement alone does not enable either. The release contains **60 original drafts and no approved playbooks**. Enabling the library does not publish them. The existing customer agents still have their built-in fallback replies.
+
+| Ask | What you get |
+|---|---|
+| `.diagnose`, `.advise <question>`, `.plan week` / `.plan month` | Period funnel, possible explanations and contrary evidence; a weekly or monthly plan. `.advise more` expands the source ledger. |
+| `.pricing <item>`, `.offer <goal mentioning item>`, `.promote <item>` | Unit economics, a capped **what-if**, or a catalog-only caption draft. Ask about bundles or pricing tiers for the same catalog group. |
+| `.channels`, `.restock [item]` | First-touch paid sales and cost per lead **only with matching spend**, or stock cover and reorder point **only with observed usage and supplier inputs**. |
+| `.advise repeat buyers`, `.advise payment terms` | Value per buyer **in the period**, not lifetime value; outstanding amounts **since order creation**, not invented due dates. |
+| `.why <n>`, `.do <n>` | Explain or prepare the numbered action on the current list. Nothing is sent. A later `.strategy` restores the Brain's own list. |
+
+On the dashboard, enter the same question and select **Prepare draft**. An old button cannot silently prepare a different recommendation. `DATA` means your SQL/config records; `PLAYBOOK id@version` means an approved revision; `ESTIMATE` states a what-if or proposed test; `UNKNOWN` names a gap. Below the configured conversation minimum, there is no personalized recommendation or model call. With no matching approved playbook the advisor says so instead of citing a draft.
+
+**Review before release:** `npm run playbooks:validate` checks the schema and content rules. `npm run playbooks:review` prints each item's three wordings, reviewer checklist and notes. [Review workflow, calculator definitions, operating limits, golden scenarios and expert rubric →](docs/playbooks-and-advisor.md)
+
 ## The golden eval — 110 conversations that must keep working
 
 `npm test` proves the code runs. The golden eval proves the *bot still behaves*:

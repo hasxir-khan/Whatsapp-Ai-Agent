@@ -10,6 +10,7 @@
 // writes the sentences; every figure in its input is already computed here, and
 // a suggestion that fails the claims guard is replaced by the plain one.
 
+import { active as advisorActive, advisorAction, clearAdvisorSelection } from '../advisor/history.js';
 import { featureOn, business, profile } from './profile.js';
 import { config } from '../config/env.js';
 import * as db from '../utils/db.js';
@@ -284,6 +285,7 @@ export function proposeActions({ now = new Date(), persist = true } = {}) {
     .map((a, i) => ({ ...a, n: i + 1, command: `.do ${i + 1}` }));
 
   if (persist) {
+    clearAdvisorSelection();
     db.run("UPDATE brain_proposals SET status = 'stale' WHERE tenant = ? AND status = 'proposed'", [tenant()]);
     for (const action of ranked) {
       db.run('INSERT INTO brain_proposals (tenant, kind, title, detail, payload, status, created_at) VALUES (?,?,?,?,?,?,?)', [
@@ -311,7 +313,10 @@ export function proposeActions({ now = new Date(), persist = true } = {}) {
 }
 
 export function currentProposals() {
-  return db.all("SELECT * FROM brain_proposals WHERE tenant = ? AND status = 'proposed' ORDER BY id DESC LIMIT 10", [tenant()]);
+  return db.all(
+    `SELECT * FROM brain_proposals WHERE tenant = ? AND status = 'proposed' AND (kind != 'advisor' OR ? = 1) ORDER BY id DESC LIMIT 10`,
+    [tenant(), featureOn('advisor') ? 1 : 0]
+  );
 }
 
 export function proposalByNumber(n, { now = new Date() } = {}) {
@@ -328,7 +333,8 @@ export function proposalByNumber(n, { now = new Date() } = {}) {
  * preview, an FAQ becomes text to save, an offer becomes a verdict and a line,
  * and follow-ups become a list with drafts.
  */
-export async function prepareAction(n, { now = new Date() } = {}) {
+export async function prepareAction(n, { now = new Date(), expectedId = null } = {}) {
+  if (expectedId !== null || advisorActive()) return advisorAction(n, { prepare: true, expectedId, now });
   // `.do 1` has to work without `.strategy` first: if nothing has been proposed
   // yet, propose now so the owner's decision has something to point at.
   if (!currentProposals().length) proposeActions({ now, persist: true });
@@ -526,6 +532,7 @@ export async function weeklyStrategyAddendum(now = new Date()) {
 }
 
 export function whyAction(n, { now = new Date() } = {}) {
+  if (advisorActive()) return advisorAction(n);
   const action = proposalByNumber(n, { now });
   if (!action) return { ok: false, text: `No action ${n}. Try .strategy.` };
   const lines = [

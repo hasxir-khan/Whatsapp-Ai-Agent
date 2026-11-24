@@ -1,0 +1,44 @@
+{
+  "id": "agency-offer",
+  "version": 1,
+  "industry": "agency",
+  "topic": "offer",
+  "appliesWhen": {
+    "stages": [
+      "advisor"
+    ],
+    "intents": [
+      "offer",
+      "discount"
+    ]
+  },
+  "requiredFacts": [
+    "offer.text"
+  ],
+  "steps": [
+    "Check contribution after variable cost before considering the owner’s offer.",
+    "Check subcontracting and revision time before considering a volume discount.",
+    "If cost or the discount limit is missing, collect it; do not propose a price cut."
+  ],
+  "wording": {
+    "en": "Our listed offer reads: {{offer.text}}. Would you like the details?",
+    "roman-ur": "Darj peshkash yeh hai: {{offer.text}}. Tafseel chahiye?",
+    "ur": "درج پیشکش یہ ہے: {{offer.text}}۔ کیا تفصیل چاہیے؟"
+  },
+  "neverSay": [
+    "No fabricated scarcity, testimonials, comparisons or savings.",
+    "No unlisted price, promise or policy exception."
+  ],
+  "author": "Project editorial draft",
+  "reviewer": null,
+  "status": "draft",
+  "approval": null,
+  "changelog": [
+    "v1: Original working draft; awaiting independent industry and language review."
+  ],
+  "guidance": {
+    "en": "Cost the promised revisions and subcontracted work before offering a package. Test a narrower scope before a price cut.",
+    "roman-ur": "Package se pehle revisions aur bahar ke kaam ki lagat dekhein. Riayat se pehle chhota daira aazmayein.",
+    "ur": "پیکیج سے پہلے تبدیلیوں اور بیرونی کام کی لاگت دیکھیں۔ رعایت سے پہلے چھوٹا دائرہ آزمائیں۔"
+  }
+}

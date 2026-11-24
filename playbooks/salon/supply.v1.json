@@ -1,0 +1,42 @@
+{
+  "id": "salon-supply",
+  "version": 1,
+  "industry": "salon",
+  "topic": "supply",
+  "appliesWhen": {
+    "stages": [
+      "advisor"
+    ],
+    "intents": [
+      "restock",
+      "supplier"
+    ]
+  },
+  "requiredFacts": [],
+  "steps": [
+    "Count usable stock, confirm supplier lead time and check staff time, room availability and consumables.",
+    "Count opened usable supplies separately from sealed bottles; confirm delivery lead time.",
+    "Compare expected usage during lead time with stock on hand. A reorder point is not an order."
+  ],
+  "wording": {
+    "en": "What quantity do you need? We can check availability before you decide.",
+    "roman-ur": "Kitni miqdaar chahiye? Faislay se pehle dastiyabi dekh lete hain.",
+    "ur": "کتنی مقدار چاہیے؟ فیصلے سے پہلے دستیابی دیکھ لیتے ہیں۔"
+  },
+  "neverSay": [
+    "No fabricated scarcity, testimonials, comparisons or savings.",
+    "No unlisted price, promise or policy exception."
+  ],
+  "author": "Project editorial draft",
+  "reviewer": null,
+  "status": "draft",
+  "approval": null,
+  "changelog": [
+    "v1: Original working draft; awaiting independent industry and language review."
+  ],
+  "guidance": {
+    "en": "Compare usable consumables with observed use per appointment. Check staff cover separately from stock cover.",
+    "roman-ur": "Qabil istemal saman ko har appointment ke mushahida shuda istemal se milayein. Staff aur stock alag jaanchein.",
+    "ur": "قابل استعمال سامان کو فی نشست مشاہدہ شدہ استعمال سے ملائیں۔ عملے اور ذخیرے کی دستیابی الگ جانچیں۔"
+  }
+}

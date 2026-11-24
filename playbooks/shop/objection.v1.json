@@ -1,0 +1,48 @@
+{
+  "id": "shop-objection",
+  "version": 1,
+  "industry": "shop",
+  "topic": "objection",
+  "appliesWhen": {
+    "stages": [
+      "objection",
+      "advisor"
+    ],
+    "intents": [
+      "price",
+      "comparison",
+      "trust",
+      "timing"
+    ]
+  },
+  "requiredFacts": [
+    "item.name",
+    "item.price"
+  ],
+  "steps": [
+    "Acknowledge the concern without judging a competitor.",
+    "Compare the exact model, size and included accessories; avoid claims about another shop.",
+    "Use the current fixed price; leave exceptions to the owner."
+  ],
+  "wording": {
+    "en": "The listed price for {{item.name}} is {{item.price}}. What would you like clarified?",
+    "roman-ur": "{{item.name}} ki darj qeemat {{item.price}} hai. Kis baat ki wazahat chahiye?",
+    "ur": "{{item.name}} کی درج قیمت {{item.price}} ہے۔ کس بات کی وضاحت چاہیے؟"
+  },
+  "neverSay": [
+    "No fabricated scarcity, testimonials, comparisons or savings.",
+    "No unlisted price, promise or policy exception."
+  ],
+  "author": "Project editorial draft",
+  "reviewer": null,
+  "status": "draft",
+  "approval": null,
+  "changelog": [
+    "v1: Original working draft; awaiting independent industry and language review."
+  ],
+  "guidance": {
+    "en": "Compare the exact model and what comes in the box. Do not invent a competitor price or warranty.",
+    "roman-ur": "Bilkul wohi model aur dabbe ka saman milayein. Doosri dukaan ki qeemat ya warranty na banayein.",
+    "ur": "عین وہی ماڈل اور ڈبے کا سامان ملائیں۔ دوسری دکان کی قیمت یا ضمانت نہ گھڑیں۔"
+  }
+}

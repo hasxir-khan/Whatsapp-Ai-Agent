@@ -47,7 +47,9 @@
     "templates": "node scripts/tenant.js templates",
     "setup": "node scripts/tenant.js setup",
     "index-images": "node scripts/index-images.js",
-    "platform": "node platform/index.js"
+    "platform": "node platform/index.js",
+    "playbooks:validate": "node scripts/playbooks.js validate",
+    "playbooks:review": "node scripts/playbooks.js review"
   },
   "keywords": [
     "whatsapp",
@@ -64,6 +66,7 @@
   "dependencies": {
     "@hapi/boom": "^9.1.4",
     "@xmldom/xmldom": "0.8.15",
+    "ajv": "8.20.0",
     "arabic-persian-reshaper": "^1.0.1",
     "dotenv": "^16.4.5",
     "franc": "^6.2.0",

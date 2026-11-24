@@ -376,7 +376,7 @@ export function singleInference({ provider, model, key, system = '', prompt, max
  * the caller's model/provider fallbacks behave exactly as they did before —
  * this function adds keys, it does not take over routing.
  */
-async function callWithKeyChain(provider, args, usage) {
+async function callWithKeyChain(provider, args, usage, reserveAttempt) {
   const keys = keyChain.availableKeys(provider);
   const rejected = [];
   if (!keys.length) {
@@ -386,6 +386,9 @@ async function callWithKeyChain(provider, args, usage) {
 
   let lastError = null;
   for (const entry of keys) {
+    if (reserveAttempt && !reserveAttempt()) {
+      throw Object.assign(Error('attempt budget reached'), { attemptBudget: true });
+    }
     try {
       const result = await callProvider(provider, { ...args, key: entry.key });
       keyChain.note(provider, entry.slot, 'active');
@@ -466,6 +469,7 @@ export async function chat({
   // Which agent asked (manager, booking, analyst…) — recorded with usage so a
   // bill can say *what* was expensive. Optional and never used for routing.
   agent = null,
+  reserveAttempt = null, // optional synchronous per-HTTP-attempt allowance
 } = {}) {
   // A tenant whose profile says `llm.keySource: platform` is refused here, with
   // a sentence that says what to do — never with "No AI provider configured".
@@ -523,7 +527,8 @@ export async function chat({
             toolChoice,
             signal,
           },
-          { kind: kind || mode, agent: agentName, chatKey }
+          { kind: kind || mode, agent: agentName, chatKey },
+          reserveAttempt
         );
         // An opted-in report counts a provider answer even if a newer turn
         // supersedes it. The pre-existing success budget below does not.
@@ -584,6 +589,7 @@ export async function chat({
         });
         return { ...result, provider, model, latencyMs: ms, stale: false };
       } catch (err) {
+        if (err?.attemptBudget) throw err;
         if (err?.stale) {
           providerTrace.record({
             chat: chatKey,

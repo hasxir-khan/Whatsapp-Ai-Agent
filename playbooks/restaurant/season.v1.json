@@ -1,0 +1,42 @@
+{
+  "id": "restaurant-season",
+  "version": 1,
+  "industry": "restaurant",
+  "topic": "season",
+  "appliesWhen": {
+    "stages": [
+      "advisor"
+    ],
+    "intents": [
+      "plan",
+      "season"
+    ]
+  },
+  "requiredFacts": [],
+  "steps": [
+    "Ramadan iftar and Eid pickup: verify lunar dates locally; ask the kitchen before listing collection times.",
+    "Keep kitchen prep, pickup cutoff and actual collection slots in separate calendar columns.",
+    "Prepare an owner-only calendar draft; do not infer demand from the occasion."
+  ],
+  "wording": {
+    "en": "Which date are you planning for? We can check the details before confirming.",
+    "roman-ur": "Aap kis tareekh ki tayyari kar rahe hain? Tasdeeq se pehle tafseel dekh lete hain.",
+    "ur": "آپ کس تاریخ کی تیاری کر رہے ہیں؟ تصدیق سے پہلے تفصیل دیکھ لیتے ہیں۔"
+  },
+  "neverSay": [
+    "No fabricated scarcity, testimonials, comparisons or savings.",
+    "No unlisted price, promise or policy exception."
+  ],
+  "author": "Project editorial draft",
+  "reviewer": null,
+  "status": "draft",
+  "approval": null,
+  "changelog": [
+    "v1: Original working draft; awaiting independent industry and language review."
+  ],
+  "guidance": {
+    "en": "For iftar trays, verify lunar dates locally and confirm the kitchen’s last pickup slot before drafting copy.",
+    "roman-ur": "Iftar trays ke liye qamri tareekhein maqami tor par jaanchein aur draft se pehle aakhri pickup ka waqt tasdeeq karein.",
+    "ur": "افطار ٹرے کے لیے قمری تاریخیں مقامی طور پر جانچیں اور مسودے سے پہلے کھانا لینے کا آخری وقت تصدیق کریں۔"
+  }
+}

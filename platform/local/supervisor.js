@@ -65,6 +65,7 @@ export class Supervisor {
       state: this.exhausted ? 'retries exhausted' : this.state,
       lastExit: this.lastExit || null,
       logPath,
+      ...(this.child && this.advisor && !this.pending && this.desired?.mode === 'run' ? { advisor: true } : {}),
       providerHealth: this.child ? this.providers : {},
       running: !!this.child,
       mode: this.desired?.mode || null,
@@ -100,6 +101,7 @@ export class Supervisor {
     }
     this.desired = options;
     this.reason = null;
+    this.advisor = false;
     this.providers = {};
     this.alerts = [];
     this.pending = false;
@@ -202,6 +204,7 @@ export class Supervisor {
           return;
         }
         if (m?.type !== 'state' || !Object.hasOwn(display, m.status)) return;
+        this.advisor = m.advisor === true;
         this.qr = typeof m.qr === 'string' && m.qr.length <= 8192 ? m.qr : null;
         this.code = typeof m.code === 'string' && /^[a-z\d-]{4,16}$/i.test(m.code) ? m.code : null;
         if (

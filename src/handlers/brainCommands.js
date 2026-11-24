@@ -7,6 +7,8 @@
 
 import { config } from '../config/env.js';
 import { impactReport } from '../services/impact.js';
+import { active as advisorSelection, linkExperiment } from '../advisor/history.js';
+import { featureOn } from '../services/profile.js';
 import { strategistEnabled, dailyBrief, weeklyReview, prepareAction, whyAction, currentProposals } from '../services/strategist.js';
 import { parseGoal, addGoal, goalsText, listGoals, dropGoal, METRICS, MAX_ACTIVE_GOALS } from '../services/goals.js';
 import {
@@ -108,7 +110,8 @@ export async function handleBrainCommand({ sub = '', args = [], raw = '', now = 
     return { handled: true, reply: report.text };
   }
 
-  if (!strategistEnabled()) return { handled: true, reply: disabledText() };
+  const advisorBrain = featureOn('advisor') && (cmd === 'experiment' || (['do', 'why'].includes(cmd) && advisorSelection()));
+  if (!strategistEnabled() && !advisorBrain) return { handled: true, reply: disabledText() };
   void raw;
 
   switch (cmd) {
@@ -163,6 +166,7 @@ export async function handleBrainCommand({ sub = '', args = [], raw = '', now = 
           variantB: pair[1].replace(/"/g, ''),
           now,
         });
+        if (created.ok && featureOn('advisor')) linkExperiment(created.experiment, now);
         if (!created.ok) return { handled: true, reply: `⚠️ ${created.reason}` };
         return {
           handled: true,

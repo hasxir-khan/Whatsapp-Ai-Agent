@@ -26,6 +26,7 @@ export { reloadProfile };
 import { validateConversation } from './conversation.js';
 // The same idea for the owner-defined intake fields: the list is data, and the
 // place that validates data is here, next to the catalog and the FAQs.
+import { minor } from '../advisor/math.js';
 import { validateIntake } from '../core/projectIntake.js';
 // Owner decisions own their own block (the team, the chains, the proof rules),
 // and validate it exactly the way Conversation Control validates its settings.
@@ -85,9 +86,12 @@ export const FEATURE_KEYS = [
   'paymentReview',
   'voiceLanguagePolicy',
   'videoUnderstanding',
+  'playbooks', 'advisor', // optional reviewed wording and owner-only advice
 ];
 
 export const FEATURE_LABELS = {
+  playbooks: 'Use approved, catalog-grounded industry playbooks',
+  advisor: 'Owner-only business diagnosis and draft recommendations',
   businessProfile: 'Business identity, hours, policies, FAQs, tone and goals in the prompt',
   catalog: 'Product catalogue and stock questions',
   knowledge: 'Learned documents (ingested with `tenant learn`)',
@@ -193,6 +197,9 @@ export function featureOn(name) {
   const lease = workerAccess();
   // Safety/consent switches are not paid features, including when paused.
   if (lease && !['privacyTools','growthApproval','injectionGuard'].includes(key) && (!lease.canRun || !lease.features.includes(key))) return false;
+  if (!lease && process.env.PLAN_ID && ['playbooks', 'advisor'].includes(key)) {
+    if (!(process.env.TENANT_ADVISOR_FEATURES || '').split(',').includes(key)) return false;
+  }
   if (f[key] === true) return true;
   // A tenant may still have only the old key set.
   if (f[name] === true) return true;
@@ -603,9 +610,17 @@ export function validateProfile(p = profile(), decisionContext) {
   if (b.languages && !Array.isArray(b.languages)) push(errors, 'business.languages must be a list');
 
   const items = Array.isArray(p.catalog?.items) ? p.catalog.items : Array.isArray(p.catalog) ? p.catalog : [];
+  for (const [key, min, max] of [['minRecords', 1, 10000], ['dailyCalls', 0, 100]]) {
+    const n = p.advisor?.[key];
+    if (n !== undefined && (!Number.isSafeInteger(n) || n < min || n > max))
+      push(errors, `advisor.${key} must be an integer between ${min} and ${max}`);
+  }
   const ids = new Set();
   for (const [i, raw] of items.entries()) {
     const item = normalizeItem(raw, i);
+    if (raw.cost != null && minor(raw.cost, raw.currency || b.currency || p.currency?.base || 'PKR') === null) {
+      push(errors, `catalog item ${i + 1}: cost must be a nonnegative amount in the item currency’s minor units`);
+    }
     if (!raw.name) push(errors, `catalog item ${i + 1} has no name`);
     if (item.min === null) push(errors, `catalog item "${item.name}" has no price`);
     else if (item.min < 0) push(errors, `catalog item "${item.name}" has a negative price`);

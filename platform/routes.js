@@ -240,6 +240,8 @@ export async function handlePlatformRoute(req, res, url) {
           'legal-operator.js',
           'app.js',
           'controls.js',
+          'advisor-panel.js',
+          'catalog-editor.js',
           'app.css',
           'auth.js',
           'reports.js',
@@ -586,6 +588,21 @@ export async function handlePlatformRoute(req, res, url) {
       );
     }
 
+    if (rest === '/advisor' && method === 'POST') {
+      if (!who.csrf || !safeEqual(req.headers['x-platform-csrf'] || '', who.csrf))
+        return (sendJson(res, 403, { error: 'csrf' }), true);
+      if (!rateLimit(`advisor:${account.id}:${slug}`, { max: 30, windowMs: 60000 }).ok)
+        return (sendJson(res, 429, { error: 'rate_limit' }), true);
+      const body = await readJsonBody(req, { limit: 4096 });
+      if (!body.ok) return (sendJson(res, body.status || 400, { error: 'bad_json' }), true);
+      const stillOwner = () => session.readSession(req).accountId === account.id &&
+        tenantForAccount(account.id, slug)?.member_role === 'owner';
+      if (!stillOwner()) return (sendJson(res, 403, { error: 'owner_only' }), true);
+      const { workerAdvisor } = await import('./advisor.js');
+      const result = await workerAdvisor(slug, body.body);
+      if (!stillOwner()) return (sendJson(res, 403, { error: 'owner_only' }), true);
+      return (sendJson(res, result.status, result), true);
+    }
     // Payments review, read-only. In mounted mode the bot writes a small
     // counts-only snapshot into the tenant's data folder; in hosted mode there
     // is no shared filesystem, so the answer says so instead of pretending.

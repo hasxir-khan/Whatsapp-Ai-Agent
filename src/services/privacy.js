@@ -125,10 +125,11 @@ export function exportContact(rawNumber, { includeInactive = false, now = Date.n
   // Phase 6 Part 3: every decision the brain took about this chat, and every
   // experiment it put this contact in. Only when the flag is on, so other
   // exports keep their exact shape.
-  const brainDecisions = include('businessBrain')
+  const includeBrain = include('businessBrain') || include('advisor');
+  const brainDecisions = includeBrain
     ? all('SELECT kind, action, rationale, outcome, created_at FROM brain_decisions WHERE chat = ? OR chat = ?', [number, jid])
     : [];
-  const experimentSends = include('businessBrain')
+  const experimentSends = includeBrain
     ? all('SELECT experiment_id, variant, outcome, created_at FROM experiment_sends WHERE number = ?', [number])
     : [];
   // Outgoing messages held only so a recipient's retry can be answered. They are
@@ -202,12 +203,12 @@ export function exportContact(rawNumber, { includeInactive = false, now = Date.n
     retryableMessages,
     ...(include('multiAgent') ? { agentChats, agentEvents } : {}),
     ...(include('marketingAgents') ? { growthMessages } : {}),
-    ...(include('businessBrain') ? { brainDecisions, experimentSends } : {}),
+    ...(includeBrain ? { brainDecisions, experimentSends } : {}),
     ...(decisionsOn ? { decisionRequests, decisionEvents: decisionHistory, paymentProofs } : {}),
   };
 
   const counts = Object.fromEntries(
-    Object.entries({ messages, facts, leads, bookings, orders, followups, referrals, reviews, intake, calls, intents, consents, tags, notes, sourceLink, orderHistory, retryableMessages, ...(include('multiAgent') ? { agentChats, agentEvents } : {}), ...(include('marketingAgents') ? { growthMessages } : {}), ...(include('businessBrain') ? { brainDecisions, experimentSends } : {}), ...(decisionsOn ? { decisionRequests, decisionHistory, paymentProofs } : {}) })
+    Object.entries({ messages, facts, leads, bookings, orders, followups, referrals, reviews, intake, calls, intents, consents, tags, notes, sourceLink, orderHistory, retryableMessages, ...(include('multiAgent') ? { agentChats, agentEvents } : {}), ...(include('marketingAgents') ? { growthMessages } : {}), ...(includeBrain ? { brainDecisions, experimentSends } : {}), ...(decisionsOn ? { decisionRequests, decisionHistory, paymentProofs } : {}) })
       .map(([key, rows]) => [key, rows.length])
   );
 

@@ -1,0 +1,44 @@
+{
+  "id": "agency-return",
+  "version": 1,
+  "industry": "agency",
+  "topic": "return",
+  "appliesWhen": {
+    "stages": [
+      "dormant",
+      "advisor"
+    ],
+    "intents": [
+      "past",
+      "cold",
+      "repeat"
+    ]
+  },
+  "requiredFacts": [],
+  "steps": [
+    "Use only a consented audience; a past purchase alone is not permission.",
+    "Ask if priorities have changed; avoid exposing old project names in a new outreach.",
+    "Invite a reply without naming a past purchase or assuming the same need."
+  ],
+  "wording": {
+    "en": "Would you like current details, or would you prefer no more updates?",
+    "roman-ur": "Ab ki tafseel chahiye ya mazeed paigham na bhejein?",
+    "ur": "کیا آپ موجودہ تفصیل چاہیں گے یا مزید پیغام نہ بھیجیں؟"
+  },
+  "neverSay": [
+    "No fabricated scarcity, testimonials, comparisons or savings.",
+    "No unlisted price, promise or policy exception."
+  ],
+  "author": "Project editorial draft",
+  "reviewer": null,
+  "status": "draft",
+  "approval": null,
+  "changelog": [
+    "v1: Original working draft; awaiting independent industry and language review."
+  ],
+  "guidance": {
+    "en": "Ask whether a past client wants occasional project updates. Never cite their brief or campaign results without permission.",
+    "roman-ur": "Pichle client se poochhein kya kabhi kabhi project update chahiye. Ijazat ke baghair brief ya nataij na batayein.",
+    "ur": "سابق گاہک سے پوچھیں کیا کبھی کبھار منصوبے کی اطلاع چاہیے۔ اجازت کے بغیر تفصیل یا نتائج نہ بتائیں۔"
+  }
+}

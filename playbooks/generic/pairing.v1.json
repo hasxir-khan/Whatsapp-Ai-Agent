@@ -1,0 +1,45 @@
+{
+  "id": "generic-pairing",
+  "version": 1,
+  "industry": "generic",
+  "topic": "pairing",
+  "appliesWhen": {
+    "stages": [
+      "advisor"
+    ],
+    "intents": [
+      "bundle",
+      "upsell",
+      "promote"
+    ]
+  },
+  "requiredFacts": [
+    "item.name"
+  ],
+  "steps": [
+    "Pair only complementary catalog items; add their listed prices and costs.",
+    "Sum line prices without calling a full-price bundle a discount.",
+    "Ask if a second item is useful before suggesting it. Keep each item available on its own."
+  ],
+  "wording": {
+    "en": "Would you like to see what goes with {{item.name}}, or just this item?",
+    "roman-ur": "{{item.name}} ke saath koi aur cheez dekhna chahein ge ya sirf yehi?",
+    "ur": "کیا آپ {{item.name}} کے ساتھ کوئی اور چیز دیکھنا چاہیں گے یا صرف یہی؟"
+  },
+  "neverSay": [
+    "No fabricated scarcity, testimonials, comparisons or savings.",
+    "No unlisted price, promise or policy exception."
+  ],
+  "author": "Project editorial draft",
+  "reviewer": null,
+  "status": "draft",
+  "approval": null,
+  "changelog": [
+    "v1: Original working draft; awaiting independent industry and language review."
+  ],
+  "guidance": {
+    "en": "Offer a companion item only if it meets the buyer’s stated need.",
+    "roman-ur": "Saath wali cheez tabhi pesh karein jab woh batayi hui zaroorat poori kare.",
+    "ur": "ساتھ والی شے تبھی پیش کریں جب وہ بتائی ہوئی ضرورت پوری کرے۔"
+  }
+}

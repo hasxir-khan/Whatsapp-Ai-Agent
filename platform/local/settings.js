@@ -26,6 +26,8 @@ many(
   'name type city address hours closed delivery about bookingService reviewLink'
 );
 add('Business', 'business.languages', 'list');
+add('Business', 'advisor.minRecords', 'number', {min:1,max:10000,def:5});
+add('Business', 'advisor.dailyCalls', 'number', {min:0,max:100,def:3});
 many(
   'Business',
   'business.',
@@ -65,7 +67,7 @@ add('Replies & people', 'escalation.topics', 'list');
 rows(
   'Catalog & FAQs',
   'catalog.items',
-  'id name kind price:num min:num max:num currency stock:num duration:num days description keywords:list includes:list'
+  'id name kind price:num cost min:num max:num currency stock:num duration:num days description keywords:list includes:list'
 );
 rows('Catalog & FAQs', 'owner.services', 'id name min:num max:num days keywords:list includes:list');
 rows('Catalog & FAQs', 'owner.addons', 'id name min:num max:num monthly:bool keywords:list');

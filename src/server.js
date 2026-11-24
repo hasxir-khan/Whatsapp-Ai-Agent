@@ -9,6 +9,7 @@ import { readUploadBody } from './utils/readUploadBody.js';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 import QRCode from 'qrcode';
+import { featureOn } from './services/profile.js';
 import { config, teamMembers } from './config/env.js';
 import { botState, uptimeMinutes } from './state.js';
 import { healthSnapshot } from './services/health.js';
@@ -332,6 +333,7 @@ function page(data) {
     <table>${data.handoffs.map(h => `<tr><td>+${esc(h.number)}</td><td>${esc(h.pauseNote)}</td></tr>`).join('') || '<tr><td>No hand-offs yet.</td></tr>'}</table>
   </div>
   ${growthSection(data.growth)}
+  ${featureOn('advisor') && dashboardToken() ? '<div class="card" id="owner-advisor-panel"></div><script type="module" src="/owner-advisor.js"></script>' : ''}
   ${accuracySection(data.accuracy)}
 
   <div class="card" style="margin-bottom:14px;">
@@ -1454,6 +1456,25 @@ export function startServer({ handleRoute = null, publicRoute = null } = {}) {
         return;
       }
 
+      if (['/api/advisor', '/owner-advisor.js'].includes(url.pathname) && featureOn('advisor')) {
+        const auth = authenticate(req);
+        // Even a loopback/demo dashboard without an owner credential is read-only here.
+        if (!auth.ok || !['bearer', 'cookie'].includes(auth.via)) return sendJson(res, 401, { error: 'owner_session_required' });
+        if (req.headers['x-advisor-tenant'] && req.headers['x-advisor-tenant'] !== config.tenant.slug)
+          return sendJson(res, 404, { error: 'not_found' });
+        if (url.pathname === '/owner-advisor.js') {
+          if (req.method !== 'GET') return sendJson(res, 405, { error: 'get_required' });
+          res.writeHead(200, { 'Content-Type': 'text/javascript', 'Cache-Control': 'no-store' });
+          return res.end(fs.readFileSync(new URL('../platform/public/advisor-panel.js', import.meta.url)));
+        }
+        if (req.method !== 'POST') return sendJson(res, 405, { error: 'post_required' });
+        if (!mutationAllowed(req, auth) || !/^application\/json\b/i.test(req.headers['content-type'] || ''))
+          return sendJson(res, 403, { error: 'csrf' });
+        if (!rateLimit('owner-advisor', { max: 30, windowMs: 60000 }).ok) return sendJson(res, 429, { error: 'rate_limit' });
+        const { dashboardRequest } = await import('./advisor/dashboard.js');
+        const result = await dashboardRequest(await readJsonBody(req, 4096));
+        return sendJson(res, result.status, result);
+      }
       if (url.pathname === '/api/growth') {
         if (!authenticate(req).ok) {
           res.writeHead(401, { 'Content-Type': 'application/json' });

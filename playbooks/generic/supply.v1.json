@@ -1,0 +1,42 @@
+{
+  "id": "generic-supply",
+  "version": 1,
+  "industry": "generic",
+  "topic": "supply",
+  "appliesWhen": {
+    "stages": [
+      "advisor"
+    ],
+    "intents": [
+      "restock",
+      "supplier"
+    ]
+  },
+  "requiredFacts": [],
+  "steps": [
+    "Count usable stock, confirm supplier lead time and check available capacity and unit cost.",
+    "Check how usage was measured before acting on an apparent shortage.",
+    "Compare expected usage during lead time with stock on hand. A reorder point is not an order."
+  ],
+  "wording": {
+    "en": "What quantity do you need? We can check availability before you decide.",
+    "roman-ur": "Kitni miqdaar chahiye? Faislay se pehle dastiyabi dekh lete hain.",
+    "ur": "کتنی مقدار چاہیے؟ فیصلے سے پہلے دستیابی دیکھ لیتے ہیں۔"
+  },
+  "neverSay": [
+    "No fabricated scarcity, testimonials, comparisons or savings.",
+    "No unlisted price, promise or policy exception."
+  ],
+  "author": "Project editorial draft",
+  "reviewer": null,
+  "status": "draft",
+  "approval": null,
+  "changelog": [
+    "v1: Original working draft; awaiting independent industry and language review."
+  ],
+  "guidance": {
+    "en": "Confirm lead time and count usable stock before placing an order.",
+    "roman-ur": "Order se pehle supplier ka waqt dekhein aur qabil-e-istemal stock ginein.",
+    "ur": "آرڈر سے پہلے سپلائر کا وقت دیکھیں اور قابل استعمال اسٹاک گنیں۔"
+  }
+}

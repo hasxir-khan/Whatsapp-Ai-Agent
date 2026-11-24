@@ -1,3 +1,5 @@
+import { catalogEditor } from './catalog-editor.js';
+import { advisorPanel } from './advisor-panel.js';
 // platform/public/app.js
 // Everything the customer's dashboard does, in plain DOM.
 //
@@ -354,6 +356,7 @@ import { tenantControls } from './controls.js';
         ...(d.canEdit ? [{ id: 'keys', label: 'AI keys & model' }] : []),
         { id: 'connect', label: 'WhatsApp' },
         ...(d.canEdit ? [{ id: 'test', label: 'Test chat' }] : []),
+        ...(d.canEdit && d.advisor && d.entitlements?.plan?.features?.includes('advisor') ? [{ id: 'advisor', label: 'Advisor' }] : []),
         { id: 'usage', label: 'Usage' },
         { id: 'plan', label: 'Plan' },
         ...(d.canEdit ? [{ id: 'settings', label: 'Settings' }] : []),
@@ -363,6 +366,10 @@ import { tenantControls } from './controls.js';
     if (state.tab === 'setup') card.appendChild(stepPanel(d));
     if (state.tab === 'connect') card.appendChild(connectPanel(d));
     if (state.tab === 'test') card.appendChild(testPanel());
+    if (state.tab === 'advisor' && d.canEdit && d.advisor) {
+      const url = '/api/platform/tenants/' + encodeURIComponent(d.tenant.slug) + '/advisor';
+      card.appendChild(advisorPanel(async body => (await call(url, { body })).data));
+    }
     if (state.tab === 'usage') card.appendChild(usagePanel(d));
     if (state.tab === 'plan') card.appendChild(planPanel(d));
     if (state.tab === 'settings' && d.canEdit) card.appendChild(controls.settingsPanel(d));
@@ -384,7 +391,7 @@ import { tenantControls } from './controls.js';
       { key: 'business.tone', label: 'Tone', help: 'E.g. warm and brief, or formal English.' },
     ],
     catalog: [
-      { key: 'catalog', label: 'Products / services', type: 'json', help: 'One per line: name | price | note' },
+      { key: 'catalog', label: 'Products / services', type: 'catalog' },
       { key: 'faqs', label: 'FAQs', type: 'json', help: 'One per line: question | answer' },
       { key: 'payment.bank.name', label: 'Bank name', help: 'Shown when a customer asks how to pay.' },
       { key: 'payment.bank.number', label: 'Account number', help: 'Kept in your own profile, never sent to a model.' },
@@ -427,6 +434,13 @@ import { tenantControls } from './controls.js';
     var inputs = {};
     fields.forEach(function (field) {
       var value = get(d.draft, field.key);
+      if (field.type === 'catalog') {
+        const editor = catalogEditor(value || [], { editable: d.canEdit, el });
+        inputs.catalog = editor.root;
+        inputs.catalog.readItems = editor.read;
+        box.append(el('h3', { text: field.label }), editor.root);
+        return;
+      }
       if (field.type === 'file') {
         var file = el('input', { type: 'file' });
         var upload = el('button', { disabled: !d.canEdit, type: 'button', text: 'Upload' });
@@ -485,11 +499,12 @@ import { tenantControls } from './controls.js';
 
     var save = el('button', { disabled: !d.canEdit, class: 'primary', type: 'button', text: 'Save and continue' });
     save.addEventListener('click', async function () {
+      for (const input of box.querySelectorAll('input')) if (!input.reportValidity()) return;
       var patch = {};
       Object.keys(inputs).forEach(function (key) {
         var input = inputs[key];
-        var value = input.value;
-        if (input.tagName === 'TEXTAREA') value = parseLines(value, key);
+        var value = input.readItems ? input.readItems() : input.value;
+        if (input.tagName === 'TEXTAREA') value = parseLines(value);
         else if (key === 'business.languages' || key === 'conversation.handoverKeywords' || key === 'intake.fields') {
           value = value.split(',').map(function (s) { return s.trim(); }).filter(Boolean);
         } else if (key.indexOf('conversation.') === 0 && /Cap|Turns/.test(key)) {
@@ -497,7 +512,9 @@ import { tenantControls } from './controls.js';
         }
         if (value === undefined) return;
         if (input.tagName === 'TEXTAREA' && Array.isArray(get(d.draft, key))) value = value.map((item, i) => {
-          const old = get(d.draft, key)[i]; return old && serialiseLine(old) === input.value.split('\n').filter(Boolean)[i]?.trim() ? old : item;
+          const old = get(d.draft, key)[i];
+          if (old && serialiseLine(old) === input.value.split('\n').filter(Boolean)[i]?.trim()) return old;
+          return item;
         });
         set(patch, key, value);
       });
@@ -553,33 +570,17 @@ import { tenantControls } from './controls.js';
   function serialiseLine(item) {
     if (typeof item === 'string') return item;
     if (item?.q) return item.q + ' | ' + item.a;
-    if (item && item.name) {
-      var bits = [item.name];
-      const price = item.price ?? item.amount ?? item.fee ?? (item.min != null && item.max != null && item.min !== item.max ? `${item.min}–${item.max}` : item.min ?? item.max);
-      if (price != null) bits.push(price);
-      if (item.note) bits.push(item.note);
-      return bits.join(' | ');
-    }
     return JSON.stringify(item);
   }
 
-  function parseLines(text, key) {
+  function parseLines(text) {
     return String(text || '')
       .split('\n')
       .map(function (line) { return line.trim(); })
       .filter(Boolean)
       .map(function (line) {
         var parts = line.split('|').map(function (p) { return p.trim(); });
-        if (key === 'faqs') return { q: parts[0], a: parts.slice(1).join(' | ') };
-        if (parts.length === 1) return { name: parts[0] };
-        var item = { name: parts[0] };
-        if (parts[1]) {
-          const range = /^(\d+(?:\.\d+)?)\s*[-–]\s*(\d+(?:\.\d+)?)$/.exec(parts[1].replace(/,/g, ''));
-          if (range) { item.min = Number(range[1]); item.max = Number(range[2]); }
-          else item.price = Number(parts[1].replace(/,/g, ''));
-        }
-        if (parts[2]) item.note = parts[2];
-        return item;
+        return { q: parts[0], a: parts.slice(1).join(' | ') };
       });
   }
 

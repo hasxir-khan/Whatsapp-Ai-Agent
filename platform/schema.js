@@ -257,7 +257,7 @@ export const PLAN_SEEDS = [
     features: [
       'liveInbox', 'bookingAgent', 'followUpAgent', 'pdfInvoices', 'growthApproval',
       'analystAgent', 'closerAgent', 'reviewAgent', 'visualSearch', 'selfHealing',
-      'multiAgent', 'conversationControl', 'marketingAgents', 'businessBrain', 'reasoning', 'sourceLinks',
+      'multiAgent', 'conversationControl', 'marketingAgents', 'businessBrain', 'reasoning', 'sourceLinks', 'playbooks', 'advisor',
       'reactivationAgent', 'contentAgent', 'mcpTools', 'privacyTools',
     ],
   },

@@ -41,6 +41,12 @@ export function catalogFacts(limit = 5) {
     }));
 }
 
+/** Short copy safe across industries: a catalog label, not a claim of stock,
+ * quality or scarcity. The caller supplies the exact display price. */
+export function catalogCaption(item) {
+  return item?.name && item.priceText ? `${item.name} — ${item.priceText}` : null;
+}
+
 /** Owner-defined offers only. Never generated. */
 export function offerFacts(limit = 3) {
   return offerList()
@@ -118,7 +124,7 @@ export function fallbackPack({ items = catalogFacts(), offers = offerFacts(), qu
   const caption = (i) => {
     if (code === 'ur') {
       return i
-        ? [`${i.name} — ${i.priceText}، آج ہی آرڈر کریں۔`, `${i.name} اب دستیاب ہے — ${i.priceText}.`][0]
+        ? `${catalogCaption(i)}، آج ہی آرڈر کریں۔`
         : `${name} — آج کیا پسند کریں گے؟`;
     }
     if (code === 'roman-ur') {

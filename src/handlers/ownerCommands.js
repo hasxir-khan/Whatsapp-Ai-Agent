@@ -319,10 +319,22 @@ export async function handleOwnerCommand(sock, chatJid, text, from = config.owne
     }
   }
 
+  if (cmd === 'playbook' && featureOn('playbooks')) {
+    if (!isOwner) return { handled: true, reply: '.playbook is owner-only.' };
+    const { ownerLibrary } = await import('../playbooks/runtime.js');
+    return { handled: true, reply: ownerLibrary(args) };
+  }
+  if (['advise', 'diagnose', 'plan', 'pricing', 'offer', 'promote', 'channels', 'restock'].includes(cmd) && featureOn('advisor') &&
+      (cmd !== 'plan' || ['week', 'month'].includes(args[0])) && (cmd !== 'offer' || args.length)) {
+    if (!isOwner) return { handled: true, reply: `.${cmd} is owner-only.` };
+    const { advise } = await import('../advisor/advisor.js');
+    return { handled: true, reply: (await advise({ cmd, args, now: nowDate }))?.text || 'Advisor is off.' };
+  }
+
   switch (cmd) {
     case 'help':
     case 'h':
-      return { handled: true, reply: HELP };
+      return { handled: true, reply: HELP + (featureOn('advisor') ? '\n.advise <question> · .diagnose · .plan week|month · .pricing <item> · .offer <goal> · .promote <item> · .channels · .restock · .why <n>' : '') + (featureOn('playbooks') ? '\n.playbook list — review your industry library' : '') };
 
     case 'ping':
       return { handled: true, reply: `pong · ${new Date().toISOString()}` };

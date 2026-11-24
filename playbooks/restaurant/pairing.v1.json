@@ -1,0 +1,45 @@
+{
+  "id": "restaurant-pairing",
+  "version": 1,
+  "industry": "restaurant",
+  "topic": "pairing",
+  "appliesWhen": {
+    "stages": [
+      "advisor"
+    ],
+    "intents": [
+      "bundle",
+      "upsell",
+      "promote"
+    ]
+  },
+  "requiredFacts": [
+    "item.name"
+  ],
+  "steps": [
+    "Pair only complementary catalog items; add their listed prices and costs.",
+    "Ask whether a side is useful for this headcount; do not make it sound compulsory.",
+    "Ask if a second item is useful before suggesting it. Keep each item available on its own."
+  ],
+  "wording": {
+    "en": "Would you like to see what goes with {{item.name}}, or just this item?",
+    "roman-ur": "{{item.name}} ke saath koi aur cheez dekhna chahein ge ya sirf yehi?",
+    "ur": "کیا آپ {{item.name}} کے ساتھ کوئی اور چیز دیکھنا چاہیں گے یا صرف یہی؟"
+  },
+  "neverSay": [
+    "No fabricated scarcity, testimonials, comparisons or savings.",
+    "No unlisted price, promise or policy exception."
+  ],
+  "author": "Project editorial draft",
+  "reviewer": null,
+  "status": "draft",
+  "approval": null,
+  "changelog": [
+    "v1: Original working draft; awaiting independent industry and language review."
+  ],
+  "guidance": {
+    "en": "Pair a listed main with a listed side only if both are available for the same pickup. Add the listed prices.",
+    "roman-ur": "Darj main dish aur side tab milayein jab dono aik pickup par dastiyab hon. Darj qeematein jama karein.",
+    "ur": "درج مرکزی ڈش اور ساتھ کی ڈش تب ملائیں جب دونوں ایک ہی وقت پر دستیاب ہوں۔ درج قیمتیں جمع کریں۔"
+  }
+}

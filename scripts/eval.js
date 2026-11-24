@@ -26,6 +26,8 @@ if (has('--help') || has('-h')) {
 Golden chat eval
 
   npm run eval                          deterministic (recorded model, offline)
+  npm run eval -- --advisor             synthetic advisor scenarios, offline
+  npm run eval -- --live --advisor      real ranking, at most one request per scenario
   npm run eval -- --media               synthetic voice/video corpus, recorded providers
   npm run eval -- --live --media        real media providers, all HTTP/Edge attempts capped
   npm run eval -- --live                real provider, budget-capped
@@ -51,6 +53,14 @@ const out = typeof value('--out') === 'string' ? value('--out') : 'eval-report.j
 const maxCalls = Number(value('--max-calls', process.env.EVAL_LIVE_MAX_CALLS || 60)) || 60;
 const colour = !has('--no-colour') && process.stdout.isTTY !== false;
 
+if (has('--advisor')) {
+  try {
+    const { runAdvisor } = await import('../src/eval/advisor.js');
+    const advisor = await runAdvisor({ live, only, maxCalls: Number(value('--max-calls', process.env.EVAL_LIVE_MAX_CALLS ?? 60)) });
+    fs.writeFileSync(out, JSON.stringify({ advisor }, null, 2) + '\n');
+    process.exit(advisor.summary.fail ? 1 : 0);
+  } catch (err) { console.error(err.message); process.exit(3); }
+}
 if (has('--media')) {
   try {
     const { runMedia } = await import('../src/eval/media.js');
@@ -127,6 +137,10 @@ if (live) {
 // A fresh process keeps the media recorder/tenant config out of the chat suite.
 if (!live && !only && !category) {
   const { spawnSync } = await import('node:child_process');
+  const advisorFile = `${evalDir}/advisor-result.json`;
+  const advisorChild = spawnSync(process.execPath, [process.argv[1], '--advisor', '--out', advisorFile], { stdio: 'inherit' });
+  if (fs.existsSync(advisorFile)) outcome.report.advisor = JSON.parse(fs.readFileSync(advisorFile, 'utf8')).advisor;
+  if (advisorChild.status !== 0) { report.writeReport(out, outcome.report); process.exit(advisorChild.status || 1); }
   const mediaFile = `${evalDir}/media-result.json`;
   const child = spawnSync(process.execPath, [process.argv[1], '--media', '--out', mediaFile], { stdio: 'inherit' });
   if (fs.existsSync(mediaFile)) outcome.report.media = JSON.parse(fs.readFileSync(mediaFile, 'utf8')).media;

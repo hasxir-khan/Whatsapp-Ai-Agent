@@ -11,7 +11,7 @@ const nativeOnly = [
 ];
 const files = fs
   .readdirSync('test')
-  .filter((s) => /^(62|70|72|73|74|75|76|77|80|81|82|83|84|86)-.*\.test\.js$/.test(s));
+  .filter((s) => /^(62|70|72|73|74|75|76|77|80|81|82|83|84|86|99)-.*\.test\.js$/.test(s));
 files.push('legal.test.js');
 const testPath = file => file==='legal.test.js'?'platform/tests/'+file:'test/'+file;
 // No database values, assertion diffs, env dumps or driver messages in reports.

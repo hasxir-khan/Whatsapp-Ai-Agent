@@ -1,0 +1,44 @@
+{
+  "id": "restaurant-channel",
+  "version": 1,
+  "industry": "restaurant",
+  "topic": "channel",
+  "appliesWhen": {
+    "stages": [
+      "advisor"
+    ],
+    "intents": [
+      "channels",
+      "attribution"
+    ]
+  },
+  "requiredFacts": [
+    "business.name"
+  ],
+  "steps": [
+    "Use a separate tracked link per channel. Match actual spend to the same source and window.",
+    "Use separate counter-card and menu links; walk-in sales without a link stay unattributed.",
+    "Compare paid order value, not just conversations. Attribution is not proof of lift."
+  ],
+  "wording": {
+    "en": "How did you first hear about {{business.name}}?",
+    "roman-ur": "Aap ko {{business.name}} ka pehli baar kahan se pata chala?",
+    "ur": "آپ کو {{business.name}} کا پہلی بار کہاں سے پتا چلا؟"
+  },
+  "neverSay": [
+    "No fabricated scarcity, testimonials, comparisons or savings.",
+    "No unlisted price, promise or policy exception."
+  ],
+  "author": "Project editorial draft",
+  "reviewer": null,
+  "status": "draft",
+  "approval": null,
+  "changelog": [
+    "v1: Original working draft; awaiting independent industry and language review."
+  ],
+  "guidance": {
+    "en": "Keep the table card and takeaway bag on different tracked links. Compare spend for the same service week.",
+    "roman-ur": "Table card aur takeaway bag par alag tracked links rakhein. Aik hi haftay ka kharch milayein.",
+    "ur": "میز کے کارڈ اور پارسل کے تھیلے پر الگ درج لنک رکھیں۔ ایک ہی ہفتے کا خرچ ملائیں۔"
+  }
+}

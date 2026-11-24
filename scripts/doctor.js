@@ -7,6 +7,8 @@ import { readConfigJson } from '../src/config/json.js';
 // Usage: npm run doctor
 
 import fs from 'node:fs';
+import { readLibrary } from '../src/playbooks/library.js';
+import { industryFor, preferenceWarnings } from '../src/playbooks/runtime.js';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { config, describeConfig, teamMembers } from '../src/config/env.js';
@@ -517,6 +519,7 @@ async function checkMemory() {
       return;
     }
     await initDB({ readOnly: true });
+    if (config.owner.profile?.features?.playbooks) for (const w of preferenceWarnings()) warn(w);
     const stats = dbStats();
     ok(`read-only integrity check passed — ${stats.contacts} contacts, ${stats.messages} messages, ${stats.leads} leads`);
   } catch {
@@ -623,6 +626,17 @@ export function growthSettingsWarnings(profile = {}, env = {}, { transport = nul
   const warnings = [];
   const on = (k) => flags[k] === true;
 
+  if (on('advisor')) {
+    const items=Array.isArray(profile.catalog)?profile.catalog:profile.catalog?.items || [];
+    if (!items.length || items.some(i => i?.cost == null || i.cost === '')) warnings.push('Advisor: catalog unit cost is missing; margin and discount-volume calculations stay unknown.');
+    if (!Object.keys(env).some(k => /^(?:GROQ|GEMINI|OPENROUTER)_API_KEY(?:_[2-5])?$/.test(k) && env[k])) warnings.push('Advisor enabled without a model key: deterministic fallback only.');
+  }
+  if (on('playbooks')) {
+    try {
+      const industry = industryFor(business.type);
+      if (!readLibrary().some(({book})=>book.status==='approved' && [industry,'generic'].includes(book.industry))) warnings.push('Playbooks enabled but no approved content for this industry; unapproved wording is blocked.');
+    } catch { warnings.push('Playbook release failed validation: customer playbooks are blocked.'); }
+  }
   const anyAgent =
     on('bookingAgent') || on('followUpAgent') || on('closerAgent') || on('reviewAgent') ||
     on('reactivationAgent') || on('analystAgent') || on('contentAgent');
