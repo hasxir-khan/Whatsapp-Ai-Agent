@@ -44,6 +44,8 @@ export const FEATURE_KEYS = [
   'managerAgent',
   'manager', // deprecated alias of managerAgent
   'cloudApi',
+  'orderTracking',
+  'crm',
   // phase 3
   'bookingAgent',
   'followUpAgent',

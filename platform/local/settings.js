@@ -139,11 +139,7 @@ rows(
   'agents',
   'id name role persona instructions languages:list tools:list knowledge:list routing:list escalate:list never:list hours handoff enabled:bool default:bool'
 );
-for (const k of new Set([
-  ...FEATURE_KEYS.filter((k) => !Object.hasOwn(FEATURE_ALIASES, k)),
-  'orderTracking',
-  'crm',
-]))
+for (const k of FEATURE_KEYS.filter((k) => !Object.hasOwn(FEATURE_ALIASES, k)))
   add('Features', 'features.' + k, 'bool', { def: FEATURE_DEFAULT_ON.has(k), help: FEATURE_LABELS[k] });
 for (const p of ['brain', 'marketing']) add('Advanced', p, 'json');
 // Only non-secret behavior preferences belong here. Paths, provider tokens,

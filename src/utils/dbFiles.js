@@ -3,6 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import { nativeLocalDb, moveThrough } from './windowsDbFiles.js';
 import { randomUUID } from 'node:crypto';
 
 export function privateDir(dir) {
@@ -20,7 +21,7 @@ export function privateDir(dir) {
   }
   const st = fs.lstatSync(dir);
   if (!st.isDirectory()) throw new Error('Unsafe database directory');
-  if ((st.mode & 0o777) !== 0o700) fs.chmodSync(dir, 0o700);
+  if (!nativeLocalDb() && (st.mode & 0o777) !== 0o700) fs.chmodSync(dir, 0o700);
   return dir;
 }
 
@@ -28,30 +29,35 @@ export function regular(file, { tighten = false } = {}) {
   const st = fs.lstatSync(file, { throwIfNoEntry: false });
   if (!st) return null;
   if (!st.isFile()) throw new Error('Unsafe database file');
-  if (tighten && (st.mode & 0o777) !== 0o600) fs.chmodSync(file, 0o600);
+  if (tighten && !nativeLocalDb() && (st.mode & 0o777) !== 0o600) fs.chmodSync(file, 0o600);
   return st;
 }
 
 export function syncDir(dir) {
+  if (nativeLocalDb()) return; // published names use MoveFileExW(WRITE_THROUGH) instead
   const fd = fs.openSync(dir, 'r');
   try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+}
+
+export function durableRename(from, to) {
+  if (nativeLocalDb()) return moveThrough(from, to);
+  fs.renameSync(from, to);
+  syncDir(path.dirname(to));
 }
 
 // The optional check opens the actual completed temporary file, not the buffer
 // we hoped we wrote. Until both it and fsync succeed readers see the old name.
 export function publish(file, bytes, check) {
-  const dir = path.dirname(file);
   const tmp = `${file}.partial-${randomUUID()}`;
   try {
     const fd = fs.openSync(tmp, 'wx', 0o600);
     try {
-      fs.fchmodSync(fd, 0o600);
+      if (!nativeLocalDb()) fs.fchmodSync(fd, 0o600);
       fs.writeFileSync(fd, bytes);
       fs.fsyncSync(fd);
     } finally { fs.closeSync(fd); }
     check?.(tmp);
-    fs.renameSync(tmp, file);
-    syncDir(dir);
+    durableRename(tmp, file);
   } finally { fs.rmSync(tmp, { force: true }); }
 }
 

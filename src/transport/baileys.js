@@ -240,16 +240,19 @@ export class BaileysTransport extends Transport {
       version = [2, 3000, 1017531287];
     }
 
-    const sock = baileys.default(buildSocketOptions({ baileys, version, state }));
+    const local = process.env.LOCAL_CONTROL_WORKER === '1', linking = process.env.TENANT_WORKER_MODE === 'link';
+    let allowed = !local;
+    const sock = baileys.default(buildSocketOptions({ baileys, version, state,
+      ...(local ? { getMessage: key => allowed && !linking ? storedMessage(key) : undefined } : {}) }));
     this.sock = sock;
     // Legacy socket callbacks must use the same outbound gate as normal replies.
-    const sender = billedWorker() ? this : sock;
+    const sender = local || billedWorker() ? this : sock;
 
     sock.ev.on('creds.update', saveCreds);
 
     // Missed-call rescue: when nobody picks up within CALL_FALLBACK_SECONDS,
     // the assistant starts the conversation in chat instead.
-    if (config.calls.enabled && process.env.TENANT_WORKER_MODE !== 'link') registerCalls(sock, sender);
+    if (config.calls.enabled && !linking && !local) registerCalls(sock, sender);
 
     // ── pairing code (nicer than a QR on a headless host) ────
     if (!state.creds.registered && config.session.pairingNumber) {
@@ -291,6 +294,19 @@ export class BaileysTransport extends Transport {
         // Proof that these keys work: a session backup taken from here is worth
         // something, one taken after keys changed with no connection is not.
         markSessionConnected(config.paths.sessions, { at: new Date(), user: sock.user?.id || null });
+        // First authoritative account after reconnect can differ from the
+        // adopted creds. Fail closed before registering online services/sends.
+        const phone = /^(\d+)(?::\d+)?@s\.whatsapp\.net$/.exec(sock.user?.id)?.[1];
+        if (local && !linking && (!phone || phone === config.owner.number) &&
+            process.env.LOCAL_CONFIRMED_MODE !== (config.owner.profile?.business?.respond?.mode ?? 'all')) {
+          this.closed = true;
+          process.send({type:'failed',code:'OWNER_CONFIRM_REQUIRED'}, () => process.exit(1));
+          sock.end(new Error('Owner confirmation required'));
+          return;
+        }
+        if (local && !linking && !allowed && config.calls.enabled) registerCalls(sock, sender);
+        allowed = true;
+        if (local && !linking) this.authorizedSock = sock;
         botState.connectedAt = new Date();
         botState.me = sock.user ? { id: sock.user.id, name: sock.user.name || sock.user.verifiedName } : null;
         this.status = 'online';
@@ -305,6 +321,9 @@ export class BaileysTransport extends Transport {
       }
 
       if (connection === 'close') {
+        allowed = !local;
+        if (this.authorizedSock === sock) this.authorizedSock = null;
+        if (local && this.closed) return;
         const reason = new Boom(lastDisconnect?.error)?.output?.statusCode;
         clearQr();
         botState.lastError = lastDisconnect?.error?.message || String(reason);
@@ -341,6 +360,7 @@ export class BaileysTransport extends Transport {
 
     // ── incoming messages ────────────────────────────────────
     sock.ev.on('messages.upsert', async ({ messages, type }) => {
+      if (!allowed) return;
       // Recorded before the filter on purpose: the JID shapes a contact writes
       // from are what a presence update must be addressed to, and they arrive on
       // every upsert, not only the ones we answer.
@@ -385,6 +405,7 @@ export class BaileysTransport extends Transport {
     });
 
     sock.ev.on('messages.update', async (updates) => {
+      if (!allowed) return;
       noteStatusUpdate(updates);
       try {
         if (workerAccess()?.canRun !== false) await handleDeletedMessage(sender, updates);
@@ -402,6 +423,7 @@ export class BaileysTransport extends Transport {
     // Decryption complaints from the socket's own logger, with an address when
     // the event carries one.
     sock.ev.on('messages.update', (updates) => {
+      if (!allowed) return;
       for (const item of [].concat(updates || [])) {
         if (Number(item?.update?.messageStubType) === 2 && item?.key?.remoteJid) {
           maybeRecoverContact({ sock: sender, chat: item.key.remoteJid }).catch(() => {});
@@ -451,6 +473,7 @@ export class BaileysTransport extends Transport {
   async send(jid, payload = {}) {
     if (process.env.TENANT_WORKER_MODE === 'link') throw new Error('link_only_worker');
     if (!this.sock) throw new Error('baileys: not connected');
+    if (process.env.LOCAL_CONTROL_WORKER === '1' && this.authorizedSock !== this.sock) throw new Error('local_account_not_confirmed');
     payload = customerPayload(jid, payload);
     const sent = await atCustomerWire(jid, () => {
       // A native own-device echo can arrive before the send promise settles.

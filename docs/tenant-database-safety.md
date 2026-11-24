@@ -4,7 +4,9 @@
 
 This applies to one worker’s `DATA_DIR/assistant.db`, not the platform database, WhatsApp session, keys, or configuration. The storage engine, schema and historical bootstrap code are unchanged. No data migration is required.
 
-## What the worker does
+**Opted into Windows local control?** Use the [guided local recovery card](local-control.md#windows-first-run-fix-pass). A supervised local worker refuses damaged or lost data; it does **not** take the classic automatic fallback path below. Adoption is not a restore. A deliberate restore keeps the original live bytes in quarantine, verifies the selected image again, and leaves the worker stopped.
+
+## What the classic worker does
 
 - Ordinary SQL updates are grouped on the existing 15-second timer. A conversation-history insert, deleted-message cache insert, pending reply, outbox enqueue/status change and retry-store acknowledgement cross a **synchronous durability boundary**. Existing explicit checkpoints remain. A checkpoint exports the whole sql.js image; a private, exclusive temp file is written in the destination directory, file-synced, renamed and the directory synced. The previous committed bytes are published as `assistant.db.prev` without moving the live name out of the way. A failed checkpoint does not report success; it stays dirty for retry. Normal exit, `SIGINT` and `SIGTERM` flush dirty state. This protects completed DB writes, not a message still in the network or handler, or exactly-once delivery by WhatsApp.
 - On start, check the SQLite header/page length, `PRAGMA integrity_check` and required bot tables. A valid live image wins. A damaged/empty live image is renamed to `assistant.db.quarantine-<id>` in the private data directory. Try the verified previous image, then verified snapshots newest first (local and configured mirror). A bad candidate is not installed; expired, wrong-tenant and pre-erasure snapshots are not eligible. If nothing qualifies, **refuse to start**. A genuinely new installation with no prior state is the only automatic empty start.

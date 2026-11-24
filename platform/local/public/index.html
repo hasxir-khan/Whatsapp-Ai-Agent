@@ -52,16 +52,41 @@
           <dl>
             <dt>Transport</dt>
             <dd id="transport"></dd>
+            <dt>WhatsApp session</dt>
+            <dd id="session-state">Checking before start…</dd>
+            <dt>Last worker exit</dt>
+            <dd id="exit-detail">None this run</dd>
+            <dt>Private diagnostic log</dt>
+            <dd id="worker-log"></dd>
             <dt>Last incoming message</dt>
             <dd id="last"></dd>
             <dt>Health alerts</dt>
             <dd id="alerts"></dd>
           </dl>
+          <div id="start-check" hidden>
+            <h3>Before answering</h3>
+            <p id="policy-help"></p>
+            <label><input type="checkbox" id="confirm-mode" /> <span id="policy-confirm"></span></label>
+          </div>
           <p id="pending" hidden>Saved settings are waiting. Restart the worker to apply them.</p>
           <div class="actions">
             <button class="primary" data-action="start">Start answering</button
             ><button data-action="stop">Stop worker</button
             ><button data-action="restart">Restart worker</button>
+          </div>
+        </section>
+        <section class="card" id="database" hidden>
+          <h2>Database needs attention</h2>
+          <p id="db-reason"></p>
+          <p>
+            The worker is paused. A restore keeps the original file in quarantine and does not start the
+            worker. Only verified copies from this installation are listed.
+          </p>
+          <label>Recovery choice<select id="db-choice"></select></label>
+          <label id="db-prompt" for="db-confirm"></label
+          ><input id="db-confirm" autocomplete="off" spellcheck="false" />
+          <div class="actions">
+            <button id="db-recover">Apply recovery</button><button id="db-check">Recheck files</button>
           </div>
         </section>
         <section class="card" id="device">
@@ -74,7 +99,10 @@
             <div class="actions">
               <button data-action="qr">Show QR</button
               ><label
-                >Device number with country code<input id="pair-number" type="tel" autocomplete="off" /></label
+                >Device number with country code<input
+                  id="pair-number"
+                  type="tel"
+                  autocomplete="off" /></label
               ><button data-action="pair">Request pairing code</button>
             </div>
             <div id="link-result" aria-live="polite">

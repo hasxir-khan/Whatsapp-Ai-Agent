@@ -20,6 +20,16 @@ process.on('message', (m) => {
 process.once('message', async (m) => {
   if (m?.op !== 'boot') return stop();
   try {
+    // A real phone with no proven login may pair but cannot answer until
+    // the owner starts again with the now-known account / reply policy.
+    if (
+      process.env.TENANT_WORKER_MODE !== 'link' &&
+      process.env.LOCAL_LINK_FIRST === '1' &&
+      !/^(?:1|true|yes|on|y)$/i.test((process.env.DRY_RUN || '').trim())
+    ) {
+      process.env.TENANT_WORKER_MODE = 'link';
+      process.send({ type: 'link-only' });
+    }
     const { boot } = await import('../../src/boot.js'),
       { botState: s } = await import('../../src/state.js');
     const { get, all } = await import('../../src/utils/db.js');
@@ -45,7 +55,15 @@ process.once('message', async (m) => {
         );
       }
       const providers = Object.fromEntries(PROVIDERS.map((k) => [k, keyStatus(k).map((slot) => slot.state)]));
-      process.send({ type: 'state', status: s.status, last, alerts, providers, qr: s.qr, code: s.pairingCode });
+      process.send({
+        type: 'state',
+        status: s.status,
+        last,
+        alerts,
+        providers,
+        qr: s.qr,
+        code: s.pairingCode,
+      });
     }
     const timer = setInterval(report, 1000);
     timer.unref();
@@ -54,14 +72,14 @@ process.once('message', async (m) => {
         if (!msg.fromMe) last = new Date().toISOString();
       },
     });
+    process.send({ type: 'db-ready' });
     initialized = true;
     report();
   } catch (e) {
     process.send?.(
       {
         type: 'failed',
-        reason:
-          e.code === 'EADDRINUSE' ? 'Worker port is in use.' : 'Worker could not start. Run local doctor.',
+        code: e?.code || 'boot',
       },
       () => process.exit(1)
     );

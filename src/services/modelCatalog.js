@@ -110,7 +110,7 @@ export function modelWarnings(check) {
   if (check.state === 'no_key') return [`${label}: no configured key; models not verified.`];
   if (check.state === 'unverified')
     return [
-      `${label}: model list unavailable${check.status ? ' (HTTP ' + check.status + ')' : ''}; names not verified.`,
+      `${label}: model list unavailable${check.status ? ' (HTTP ' + check.status + ')' : ''}; names not verified.${check.status === 429 || check.status >= 500 ? ' Retry later.' : ''}`,
     ];
   const secrets = Object.entries(process.env)
     .filter(([k, v]) => /TOKEN|SECRET|API_KEY/.test(k) && v)

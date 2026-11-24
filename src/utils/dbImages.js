@@ -32,12 +32,12 @@ export function openImage(SQL, bytes, { floor, tenant, snapshot = false } = {}) 
     }
     if (floor && generation(db) !== floor) throw new Error();
     const owner = setting(db, OWNER);
-    if (tenant && (snapshot || owner) && owner !== tenant) throw new Error();
+    if (tenant && (snapshot || owner) && owner !== tenant) throw Object.assign(new Error(), { foreign: true });
     return db;
   } catch (err) {
     db?.close();
     if (err instanceof RangeError || /out of memory/i.test(err.message)) throw new Error('Insufficient memory to verify database');
-    throw Object.assign(new Error('Invalid or ineligible bot database image'), { code: 'DB_IMAGE_INVALID' });
+    throw Object.assign(new Error('Invalid or ineligible bot database image'), { code: 'DB_IMAGE_INVALID', foreign: !!err.foreign });
   }
 }
 

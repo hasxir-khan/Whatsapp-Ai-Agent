@@ -17,6 +17,9 @@ import { controlLock, layoutFor, adopt, undo, LocalError, json, need, sessionBus
 import { localVault } from './keys.js';
 import { readSettings, applySettings } from './settings.js';
 import { workerEnv } from './worker-env.js';
+import { manageProcesses } from './processes.js';
+import { localDatabase } from './database.js';
+import { startChecklist } from './start-checklist.js';
 import { Supervisor } from './supervisor.js';
 
 const assets = fileURLToPath(new URL('./public/', import.meta.url));
@@ -85,6 +88,7 @@ export async function startControl({
         .toLowerCase() === 'cloud';
   need(validPort(port), 'Choose a platform port between 1024 and 65535.');
   if (net.remote) need(hasOwner(l), 'Create the owner on loopback before enabling remote access.', 403);
+  const database = localDatabase(l, env);
   let release;
   try {
     release = controlLock(l);
@@ -93,28 +97,26 @@ export async function startControl({
       throw new LocalError(e.message + ' ' + busyCommand(port), 409);
     throw e;
   }
-  let server,
-    sup,
-    closing = false,
-    origin,
-    auth,
-    vault;
-  const finish = async () => {
-    if (closing) return;
-    closing = true;
-    try {
-      const stopped = server?.listening
-        ? new Promise((ok) => {
-            server.close(ok);
-            server.closeAllConnections();
-          })
-        : null;
-      await sup?.serial(() => sup.stop());
-      await stopped;
-    } finally {
-      release();
-    }
-  };
+  let server, sup, closing, stopManagement, origin, auth, vault;
+  const finish = () =>
+    (closing ||= (async () => {
+      try {
+        const stopped = server?.listening
+          ? new Promise((ok) => {
+              server.close(ok);
+              server.closeAllConnections();
+            })
+          : null;
+        await sup?.serial(() => sup.stop());
+        await stopped;
+      } finally {
+        try {
+          stopManagement?.();
+        } finally {
+          release();
+        }
+      }
+    })());
   try {
     const route = async (req, res, url) => {
       const emit = (status, data, extra = {}) => {
@@ -196,13 +198,17 @@ export async function startControl({
             remote: net.remote,
           });
         need(s && !s.limited, 'Owner sign-in required.', 401);
-        if (!post && op === 'status')
+        if (!post && op === 'status') {
+          const db = await database.inspect();
           return emit(200, {
             ...sup.snapshot(),
+            checklist: startChecklist(l, env, db),
+            database: db,
             transport: cloud ? 'cloud' : 'baileys',
             keys: vault.status(env),
             sessionConflict: sessionBusy(l, sup.child?.pid),
           });
+        }
         if (!post && op === 'link')
           return emit(200, {
             qr: sup.qr ? await QRCode.toDataURL(sup.qr, { width: 320, margin: 3 }) : null,
@@ -218,13 +224,20 @@ export async function startControl({
             if (body.patch?.['worker.MY_NUMBER'])
               checkNumber(l, env, normalizePhone(body.patch['worker.MY_NUMBER']));
             const r = applySettings(l, env, body);
+            database.invalidate();
             sup.pending = true;
             return r;
           }
           if (op === 'undo') {
             undo(l);
+            database.invalidate();
             sup.pending = true;
             return { restartRequired: true };
+          }
+          if (op === 'db-check') return database.inspect(true);
+          if (op === 'db-recover') {
+            need(!sup.child && !sup.desired, 'Stop the worker and pending retries before recovery.', 409);
+            return database.recover(body);
           }
           if (op === 'key') {
             const previous = sup.desired;
@@ -232,11 +245,14 @@ export async function startControl({
             if (previous) await sup.restart(previous);
             return { ok: true };
           }
-          if (op === 'start') {
-            if (sup.desired?.mode === 'link') await sup.restart({ mode: 'run' });
-            else await sup.start();
+          if (op === 'start' || op === 'restart') {
+            const options =
+              op === 'restart' && sup.desired?.mode === 'link'
+                ? sup.desired
+                : { mode: 'run', confirmMode: body.confirmMode };
+            if (op === 'restart' || sup.desired?.mode === 'link') await sup.restart(options);
+            else await sup.start(options);
           } else if (op === 'stop') await sup.stop();
-          else if (op === 'restart') await sup.restart();
           else if (['qr', 'pair', 'relink', 'disconnect'].includes(op)) {
             need(!cloud, 'Cloud API uses webhooks, not device links.', 409);
             if (op === 'disconnect' || op === 'relink') {
@@ -279,7 +295,20 @@ export async function startControl({
     sup = new Supervisor(
       l,
       async (opts) => {
+        const db = await database.inspect(true);
+        need(!db.attention, 'Database needs attention. Review the recovery card before starting.', 409);
+        const check = startChecklist(l, env, db);
+        if (opts.mode !== 'link') {
+          need(check.respondMode !== 'invalid', 'Choose a valid business.respond.mode in settings.', 409);
+          need(
+            !check.confirmation || opts.confirmMode === check.respondMode,
+            'Confirm the current business.respond.mode before answering. An allowlist is safest for testing.',
+            409
+          );
+        }
         const e = workerEnv(l, env, vault, opts);
+        if (check.linkFirst) e.LOCAL_LINK_FIRST = '1';
+        if (opts.confirmMode === check.respondMode) e.LOCAL_CONFIRMED_MODE = check.respondMode;
         checkNumber(l, env, normalizePhone(e.MY_NUMBER || e.OWNER_NUMBER));
         if (e.ENABLE_WEB === 'true') {
           const p = Number(e.PORT || 3000);
@@ -294,8 +323,10 @@ export async function startControl({
       },
       {
         ...workerOptions,
-        onStatus: (state) => {
-          log('Worker: ' + state);
+        onDatabaseReady: database.remember,
+        onStatus: (state, detail) => {
+          log('Worker: ' + state + (detail ? ' — ' + detail : ''));
+          if (state === 'stopped') database.invalidate();
           if (!sup.qr) lastQR = null;
         },
       }
@@ -317,6 +348,7 @@ export async function startControl({
       id.unref();
       server.once('close', () => clearInterval(id));
     }
+    stopManagement = await manageProcesses(l, sup, finish);
     origin = net.origin || `http://${net.host.includes(':') ? '[' + net.host + ']' : net.host}:${chosen}`;
     log(safeBanner(origin, sup.state, net.remote));
     if (!net.remote && terminalLink) terminalLink(`${origin}/platform/app#login=${auth.ticket()}`);

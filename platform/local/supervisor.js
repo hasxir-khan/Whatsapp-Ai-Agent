@@ -7,6 +7,8 @@ import { windowsJob } from './windows-job.js';
 import { sessionBusy, need, LocalError, regularPath, atomic, encoded, json } from './files.js';
 import { acquireSessionLock, releaseSessionLock } from '../../src/services/instanceLock.js';
 
+import { captureTail, causeText, recordExit, logPath } from './worker-log.js';
+
 const entry = fileURLToPath(new URL('./worker.js', import.meta.url));
 const display = {
   waiting_for_qr: 'waiting for QR',
@@ -30,9 +32,16 @@ export class Supervisor {
   constructor(
     l,
     makeEnv,
-    { worker = entry, contain = tree, delay = 1000, maxRetries = 5, onStatus = () => {} } = {}
+    {
+      worker = entry,
+      contain = tree,
+      delay = 1000,
+      maxRetries = 5,
+      onDatabaseReady = () => {},
+      onStatus = () => {},
+    } = {}
   ) {
-    Object.assign(this, { l, makeEnv, worker, contain, delay, maxRetries, onStatus });
+    Object.assign(this, { l, makeEnv, worker, contain, delay, maxRetries, onDatabaseReady, onStatus });
     this.tail = Promise.resolve();
     this.retries = 0;
     this.state = 'stopped';
@@ -45,15 +54,17 @@ export class Supervisor {
     this.tail = next.catch(() => {});
     return next;
   }
-  status(state) {
-    if (this.state !== state) {
+  status(state, detail) {
+    if (this.state !== state || detail) {
       this.state = state;
-      this.onStatus(state);
+      this.onStatus(state, detail);
     }
   }
   snapshot() {
     return {
-      state: this.state,
+      state: this.exhausted ? 'retries exhausted' : this.state,
+      lastExit: this.lastExit || null,
+      logPath,
       providerHealth: this.child ? this.providers : {},
       running: !!this.child,
       mode: this.desired?.mode || null,
@@ -72,12 +83,21 @@ export class Supervisor {
   }
   async start(options = { mode: 'run' }, retry = false) {
     if (this.child) return;
-    this.assertFree();
     if (!retry) {
       clearTimeout(this.timer);
       this.retries = 0;
     }
-    const env = await this.makeEnv(options);
+    this.exhausted = false;
+    let env;
+    try {
+      this.assertFree();
+      env = await this.makeEnv(options);
+    } catch (e) {
+      this.desired = null;
+      this.reason = e instanceof LocalError ? e.message : 'Preflight failed; run local doctor.';
+      this.status('stopped', this.reason);
+      throw e;
+    }
     this.desired = options;
     this.reason = null;
     this.providers = {};
@@ -92,43 +112,65 @@ export class Supervisor {
       execArgv: [],
       detached: process.platform !== 'win32',
       windowsHide: true,
-      stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+      stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
     });
     this.child = child;
+    const stdout = captureTail(child.stdout),
+      stderr = captureTail(child.stderr);
+    let failure;
+    // Close containment on EXIT (a helper could hold a pipe open); record on
+    // CLOSE, after both output streams have delivered their final lines.
+    const releaseJob = () => {
+      this.closeJob?.();
+      this.closeJob = null;
+    };
+    child.once('exit', releaseJob);
     this.exited = new Promise((resolve) => {
-      const done = (code) => {
-        if (child !== this.child) return;
-        this.closeJob?.();
-        this.closeJob = null;
+      child.once('close', (code, signal) => {
+        releaseJob();
         this.child = null;
-        this.qr = null;
-        this.code = null;
+        this.qr = this.code = null;
         this.alerts = [];
         fs.rmSync(path.join(this.l.home, 'runtime', 'worker.json'), { force: true });
-        this.status('stopped');
-        resolve();
-        if (this.desired && code !== 0 && !sessionBusy(this.l) && this.retries < this.maxRetries) {
+        const cause =
+          causeText(failure) ||
+          (!this.desired
+            ? 'Stop requested.'
+            : [...stdout, ...stderr].findLast((line) => line !== '[private output omitted]') ||
+              'No recognized worker diagnostic.');
+        this.lastExit = { code, signal, cause };
+        let detail = `Exit code ${code ?? 'none'}, signal ${signal ?? 'none'}: ${cause}`;
+        try {
+          recordExit(this.l.home, { ...this.lastExit, stdout, stderr });
+          detail += ' Log: ' + logPath;
+        } catch {
+          detail += ' Could not write the private worker log.';
+        }
+        this.reason = detail;
+        const retryable =
+          this.desired && code !== 0 && !['DB_RECOVERY_REQUIRED', 'OWNER_CONFIRM_REQUIRED'].includes(failure);
+        let busy = true;
+        try {
+          busy = sessionBusy(this.l);
+        } catch {
+          /* fail closed */
+        }
+        this.exhausted = retryable && !busy && this.retries >= this.maxRetries;
+        if (this.exhausted) this.reason = `Retries exhausted after ${this.retries + 1} attempts. ${detail}`;
+        else if (retryable && busy) this.reason = `Restart refused: session lock in use. ${detail}`;
+        this.status('stopped', this.reason);
+        if (retryable && !busy && !this.exhausted) {
           const wait = Math.min(60000, this.delay * 2 ** this.retries++);
-          this.status('retrying');
+          this.status('retrying', `Retry ${this.retries}/${this.maxRetries} in ${wait} ms. ${detail}`);
           this.timer = setTimeout(
-            () =>
-              this.serial(() => this.desired && this.start(this.desired, true)).catch(() => {
-                this.reason = 'Restart refused. Check the port and session lock.';
-                this.status('stopped');
-              }),
+            () => this.serial(() => this.desired && this.start(this.desired, true)).catch(() => {}),
             wait
           );
-        } else if (this.desired) {
-          this.reason =
-            code === 0
-              ? 'Worker exited. Check the linked device before restarting.'
-              : 'Worker stopped. Check the installation and session lock.';
-          this.desired = null;
-        }
-      };
-      child.once('exit', done);
+        } else this.desired = null;
+        resolve();
+      });
       child.once('error', () => {
-        if (!child.pid) done(1);
+        if (!child.pid) failure = 'spawn';
       });
     });
     try {
@@ -143,8 +185,20 @@ export class Supervisor {
       );
       child.on('message', (m) => {
         if (this.child !== child || !this.desired) return;
+        if (m?.type === 'link-only') {
+          this.desired = { mode: 'link' };
+          return;
+        }
+        if (m?.type === 'db-ready') {
+          try {
+            this.onDatabaseReady();
+          } catch {
+            this.reason = 'Cannot save the database observation in local control.';
+          }
+          return;
+        }
         if (m?.type === 'failed') {
-          this.reason = 'Worker failed to start. Check the worker port and local doctor.';
+          failure = causeText(m.code) ? m.code : 'boot';
           return;
         }
         if (m?.type !== 'state' || !Object.hasOwn(display, m.status)) return;
@@ -169,10 +223,13 @@ export class Supervisor {
         this.alerts = Array.isArray(m.alerts)
           ? m.alerts.filter((x) => typeof x === 'string' && /^[a-z_]{1,32}$/.test(x)).slice(0, 20)
           : [];
-        this.status(display[m.status]);
+        if (m.status === 'stopped' && this.state !== 'stopped')
+          this.status('stopped', 'Transport offline; worker process is still running.');
+        else this.status(display[m.status]);
       });
       child.send({ op: 'boot' });
     } catch {
+      failure ||= 'contained';
       this.desired = null;
       child.kill('SIGKILL');
       await this.exited;
@@ -190,6 +247,7 @@ export class Supervisor {
       this.status('stopping');
       const kill = setTimeout(() => {
         this.closeJob?.();
+        this.closeJob = null;
         child.kill('SIGKILL');
       }, 3500);
       try {
@@ -199,7 +257,7 @@ export class Supervisor {
         clearTimeout(kill);
       }
     }
-    this.reason = null;
+    this.exhausted = false;
     this.pending = false;
     this.status('stopped');
   }

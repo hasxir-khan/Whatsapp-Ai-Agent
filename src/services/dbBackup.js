@@ -8,6 +8,7 @@ import { dbFile, saveDB } from '../utils/db.js';
 import { backupBytes, hash, namespace, openImage } from '../utils/dbImages.js';
 import { expiryPolicy } from '../utils/dbPolicy.js';
 import { recordSafety, safetyState } from '../utils/tenantStore.js';
+import { privateSnapshot } from '../utils/windowsDbFiles.js';
 import { physical } from '../utils/dbFiles.js';
 import { pruneSnapshots, snapshotDir, writeFloor, writeSnapshot } from '../utils/dbSnapshots.js';
 
@@ -15,8 +16,8 @@ export function verifiedFile(file, state) {
   const good = state.lastGood;
   if (!good || good.floor !== (state.floor || null) || !/^[\d:TZ.-]+-[0-9a-f]{64}\.sqlite$/.test(good.name)) return false;
   try {
-    const st = fs.lstatSync(path.join(snapshotDir(file), good.name));
-    return st.isFile() && (st.mode & 0o777) === 0o600 && st.size === good.bytes && st.ctimeMs === good.ctimeMs;
+    const image = path.join(snapshotDir(file), good.name), st = fs.lstatSync(image);
+    return st.size === good.bytes && st.ctimeMs === good.ctimeMs && privateSnapshot(image, st);
   } catch { return false; }
 }
 

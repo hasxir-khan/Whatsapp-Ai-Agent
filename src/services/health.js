@@ -233,7 +233,7 @@ export function databaseChecks(now = new Date()) {
   try {
     const state = safetyState(file), restore = readJson(restoreRecord(file));
     const checked = state.integrity, good = state.lastGood;
-    const bytes = regular(file)?.size || 0, day = nowIso(now).slice(0, 10);
+    const live = regular(file), bytes = live?.size || 0, day = nowIso(now).slice(0, 10);
     const growth = state.baseline?.day === day ? bytes - state.baseline.bytes : state.baseline?.day < day ? 0 : null;
     const verified = verifiedFile(file, state);
     const age = good ? Math.max(0, +now - Date.parse(good.at)) : null;
@@ -241,7 +241,7 @@ export function databaseChecks(now = new Date()) {
     const failed = state.attempt?.result === 'failed' || state.attempt?.mirror === 'failed';
     const quarantine = quarantineFiles(file).length;
     return [disk,
-      { key: 'db_size', kind: 'db_size', ok: true, detail: `${bytes} bytes; daily growth ${growth === null ? 'not sampled yet' : `${growth} bytes (UTC)`}` },
+      { key: 'db_size', kind: 'db_size', ok: true, detail: !live ? 'live file missing; growth unavailable' : `${bytes} bytes; daily growth ${growth === null ? 'not sampled yet' : `${growth} bytes (UTC)`}` },
       { key: 'db_backup', kind: 'db_backup', severity: 'warn', ok: !stale && !failed,
         detail: `last good: ${good ? `${good.at} (${Math.floor(age / 3_600_000)}h ago; ${verified ? 'verified' : 'no longer eligible'})` : 'none'}; limit 48h; last attempt: ${state.attempt?.result || 'not run'}${state.attempt?.mirror ? `; off-host: ${state.attempt.mirror}` : ''}` },
       { key: 'db_integrity', kind: 'db_integrity', severity: 'bad', ok: checked?.result !== 'failed', detail: checked ? `${checked.result} at ${checked.at} (${checked.source || 'live'})` : 'not checked yet' },

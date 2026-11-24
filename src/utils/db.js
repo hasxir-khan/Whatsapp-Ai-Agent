@@ -804,6 +804,14 @@ CREATE TABLE IF NOT EXISTS brain_weights (
 
 export const dbFile = () => store?.file || DB_FILE;
 
+// Construct a schema-only image in memory. No live filename, timers, exit
+// writer or automatic fallback (used by explicitly confirmed local recovery).
+export function blankDatabase(SQL) {
+  const empty = new SQL.Database();
+  try { empty.run(SCHEMA); return empty; }
+  catch (e) { empty.close(); throw e; }
+}
+
 export async function initDB({ file = DB_FILE, readOnly = false } = {}) {
   file = path.resolve(file);
   if (db) {

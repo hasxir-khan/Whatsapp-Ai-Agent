@@ -2,6 +2,7 @@
 // are part of the filename: touching a file never makes a backup fresh.
 import fs from 'node:fs';
 import path from 'node:path';
+import { privateSnapshot } from './windowsDbFiles.js';
 import { DAY, hash, namespace, openImage } from './dbImages.js';
 import { inside, privateDir, publish, readJson, regular, syncDir } from './dbFiles.js';
 
@@ -63,7 +64,7 @@ export function snapshots(file, options) {
 }
 
 export function verifySnapshot(SQL, record, tenant, floor) {
-  if ((regular(record.file)?.mode & 0o777) !== 0o600) throw new Error('Unsafe snapshot permissions');
+  if (!privateSnapshot(record.file, regular(record.file))) throw new Error('Unsafe snapshot permissions');
   const bytes = fs.readFileSync(record.file);
   if (hash(bytes) !== record.digest) throw new Error('Snapshot checksum mismatch');
   const db = openImage(SQL, bytes, { tenant, floor, snapshot: true });

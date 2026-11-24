@@ -3,6 +3,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { namespace, openImage } from './dbImages.js';
 import { patchRecord, privateDir, publish, readJson, regular, syncDir } from './dbFiles.js';
+import { databasePresence } from './dbPresence.js';
 import { expiryPolicy } from './dbPolicy.js';
 import { recoveryFloor, retained, snapshots, verifySnapshot } from './dbSnapshots.js';
 
@@ -23,10 +24,18 @@ export class TenantStore {
     const { file, SQL } = this, dir = privateDir(path.dirname(file));
     const now = new Date().toISOString();
     const state = safetyState(file);
+    // The controller also checks before forking, but only THIS check runs under
+    // the worker's session lock. A file can disappear/change between the two.
+    const guided = process.env.LOCAL_CONTROL_WORKER === '1';
+    const refuse = () => { throw Object.assign(Error('Database needs owner-authorized recovery.'), { code: 'DB_RECOVERY_REQUIRED' }); };
+    if (guided) {
+      const prior = fs.existsSync(path.resolve('.local-control', 'db-seen')) || fs.existsSync(path.join(process.env.SESSION_FOLDER, 'creds.json'));
+      if ((state.tenant && state.tenant !== namespace(file)) || ['missing','empty'].includes(databasePresence(file, prior))) refuse();
+    }
     this.floor = state.initializedAt ? state.floor || null : recoveryFloor(file, state.floor);
     this.baseline = state.baseline;
     for (const name of [recordFile(file), restoreRecord(file), this.previous]) regular(name, { tighten: true });
-    this.cleanPartials();
+    if (!guided) this.cleanPartials();
     const options = { floor: this.floor, tenant: namespace(file) };
     let recovery = state.recovery;
     const existed = regular(file, { tighten: true });
@@ -38,12 +47,14 @@ export class TenantStore {
           try { openImage(SQL, fs.readFileSync(this.previous), options).close(); this.keepPrevious = true; }
           catch (err) { if (err.code !== 'DB_IMAGE_INVALID') { db.close(); throw err; } }
         }
+        if (guided) this.cleanPartials(); // only after proving the live image
         this.lastGood = bytes;
         this.source = 'live';
         return db;
       } catch (err) {
         if (err.code !== 'DB_IMAGE_INVALID') throw err;
       }
+      if (guided) refuse();
       const id = randomUUID();
       recovery = { id, at: now, source: 'none', quarantined: true };
       recordSafety(file, { recovery, integrity: { at: now, result: 'failed' } });
@@ -56,6 +67,11 @@ export class TenantStore {
     this.floor = recoveryFloor(file, this.floor);
     options.floor = this.floor;
     if (!existed && state.integrity?.result === 'passed') recovery = null; // a new loss, not an old acknowledged incident
+    if (guided) {
+      if (this.floor || existed || Object.keys(state).length || databasePresence(file) !== 'new') refuse();
+      this.source = 'new';
+      return new SQL.Database(); // no path from a local start to an automatic restore
+    }
     const adopt = (db, bytes, source) => {
       this.lastGood = bytes;
       this.source = source;

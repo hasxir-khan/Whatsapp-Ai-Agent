@@ -17,6 +17,8 @@
     "platform:test-postgres": "node platform/tests/platform-suite.js",
     "platform:benchmark-db": "node platform/tests/benchmark.js",
     "start": "node src/index.js",
+    "local:procs": "node scripts/local-processes.js procs",
+    "local:stop": "node scripts/local-processes.js stop",
     "start:platform": "node scripts/local-control.js",
     "webhooks": "node scripts/webhooks.js",
     "dev": "node --watch src/index.js",

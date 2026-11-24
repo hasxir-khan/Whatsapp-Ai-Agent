@@ -65,7 +65,8 @@ function input(type, v, options) {
   } else {
     if (type !== 'json') n.type = type === 'number' ? 'number' : type === 'phone' ? 'tel' : 'text';
     if (type === 'number') n.step = 'any';
-    n.value = type === 'json' ? JSON.stringify(v, null, 2) : type === 'list' ? (v || []).join(', ') : (v ?? '');
+    n.value =
+      type === 'json' ? JSON.stringify(v, null, 2) : type === 'list' ? (v || []).join(', ') : (v ?? '');
   }
   const read = () =>
     type === 'bool'
@@ -252,10 +253,80 @@ function providers() {
     box.append(g);
   }
 }
+let policyView, recoveryView;
+function checklist(check) {
+  el('session-state').textContent = check.session;
+  const key = [check.identity, check.respondMode, check.confirmation].join(':');
+  if (key !== policyView) el('confirm-mode').checked = false;
+  policyView = key;
+  el('start-check').hidden = !check.confirmation;
+  el('policy-help').textContent =
+    (check.identity === 'owner'
+      ? 'This is also the owner’s WhatsApp number.'
+      : check.identity === 'other'
+        ? 'Review who this account may answer.'
+        : 'The connected phone cannot be verified here.') +
+    ' For first tests, use business.respond.mode = allowlist and add only your test chats in settings.';
+  el('policy-confirm').textContent =
+    'I confirm the current reply policy: business.respond.mode = ' + check.respondMode;
+  el('confirm-mode').value = check.respondMode;
+}
+function recovery(db) {
+  el('database').hidden = !db.attention;
+  if (!db.attention) {
+    recoveryView = null;
+    return;
+  }
+  el('db-reason').textContent =
+    db.reason +
+    (db.revision && !db.fresh
+      ? ' A privacy fence prevents a blank reset; use a verified copy that preserves opt-outs.'
+      : '');
+  if (recoveryView && JSON.stringify(recoveryView) === JSON.stringify(db)) return;
+  recoveryView = db;
+  const select = el('db-choice');
+  select.replaceChildren(new Option('Select a recovery action…', ''));
+  for (const v of db.choices)
+    select.add(new Option(v.label + (v.at ? ' · ' + new Date(v.at).toLocaleString() : ''), v.id));
+  if (db.fresh) select.add(new Option('Start fresh — discard live history; quarantine original', 'fresh'));
+  select.onchange = () => {
+    el('db-confirm').value = '';
+    el('db-prompt').textContent = select.value
+      ? 'Type ' + (select.value === 'fresh' ? 'START FRESH' : 'RESTORE') + ' to confirm.'
+      : select.options.length === 1
+        ? 'No safe action available. Preserve the volume; see docs/tenant-database-safety.md.'
+        : 'Select an action first.';
+    el('db-recover').disabled = !select.value;
+  };
+  select.onchange();
+}
+el('db-check').onclick = action(async () => {
+  await api('db-check', {});
+  await refresh();
+});
+el('db-recover').onclick = action(async () => {
+  await api('db-recover', {
+    revision: recoveryView?.revision,
+    choice: el('db-choice').value,
+    confirm: el('db-confirm').value,
+  });
+  await refresh();
+  say('Database verified. Worker remains stopped.');
+});
 async function refresh() {
   const gen = generation,
     r = await api('status');
   if (gen !== generation) return;
+  checklist(r.checklist);
+  recovery(r.database);
+  for (const btn of document.querySelectorAll(
+    '[data-action="start"],[data-action="restart"],[data-action="qr"],[data-action="pair"]'
+  ))
+    btn.disabled = r.database.attention;
+  el('worker-log').textContent = r.logPath;
+  el('exit-detail').textContent = r.lastExit
+    ? `Code ${r.lastExit.code ?? 'none'}, signal ${r.lastExit.signal ?? 'none'}: ${r.lastExit.cause}`
+    : 'None this run';
   el('state').textContent = r.state + (r.mode === 'link' ? ' · link only' : '');
   el('last').textContent = r.lastMessageAt
     ? new Date(r.lastMessageAt).toLocaleString()
@@ -288,6 +359,14 @@ for (const b of document.querySelectorAll('[data-action]'))
   b.onclick = action(async () => {
     const op = b.dataset.action,
       body = {};
+    if (['start', 'restart'].includes(op) && !el('start-check').hidden) {
+      if (!el('confirm-mode').checked) {
+        say('Review the reply policy checklist before starting.');
+        return;
+      }
+      body.confirmMode = el('confirm-mode').value;
+      el('confirm-mode').checked = false;
+    }
     if (op === 'pair') body.number = el('pair-number').value.trim();
     if (op === 'disconnect' || op === 'relink') {
       if (

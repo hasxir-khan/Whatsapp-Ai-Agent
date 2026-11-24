@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { databasePresence } from '../src/utils/dbPresence.js';
+import { useLocalControl } from '../platform/local/mode.js';
 import { readConfigJson } from '../src/config/json.js';
 // scripts/doctor.js
 // "Why isn't it working?" — checks every dependency and provider in one go.
@@ -24,6 +26,13 @@ function section(title) {
   console.log(`\n\x1b[1m${title}\x1b[0m`);
 }
 
+function localDoctorMode() {
+  return useLocalControl(process.env);
+}
+function dbPresence(file) {
+  const local = localDoctorMode() || fs.existsSync(path.join(config.root,'.local-control','adoption.json'));
+  return databasePresence(file, local && (fs.existsSync(path.join(config.root,'.local-control','db-seen')) || fs.existsSync(path.join(config.paths.sessions,'creds.json'))));
+}
 async function checkNode() {
   section('Runtime');
   const major = parseInt(process.version.slice(1).split('.')[0], 10);
@@ -108,7 +117,7 @@ async function checkRespond() {
   if (p.mode !== 'all') return;
   let linked;
   if (config.transport === 'cloud') {
-    await readWorkerState();
+    try { await readWorkerState(); } catch { /* Memory reports the read-only error. */ }
     const { getSetting } = await import('../src/utils/db.js');
     const cloud = getSetting('cloud_connected_phone');
     if (cloud && cloud.phoneId === config.cloud.phoneId) linked = cloud.number;
@@ -349,10 +358,10 @@ async function checkBusiness() {
         else info('features.rag is off — documents are stored but not used in replies');
       }
     } catch (err) {
-      warn(`Could not read the knowledge base: ${err.message}`);
+      warn('Knowledge base not inspected: live database is unreadable.');
     }
   } else {
-    info('No database yet — it is created on first start.');
+    info('Knowledge base not inspected: live database file is missing.');
   }
 }
 
@@ -398,6 +407,10 @@ async function checkGeminiGeneration({ unknown, alternateStyle }) {
       if (res.status === 400 || res.status === 404) continue;
       if (res.status === 429) {
         warn('Gemini generation is rate limited. Retry after cooldown.');
+        return;
+      }
+      if (res.status >= 500) {
+        warn(`Gemini generation temporarily unavailable (HTTP ${res.status}). Retry later.`);
         return;
       }
       problems.push(`Gemini generation failed (HTTP ${res.status}); check key permissions and quota.`);
@@ -496,7 +509,13 @@ async function checkMemory() {
     const { initDB, dbStats, dbFile } = await import('../src/utils/db.js');
     const { databaseChecks } = await import('../src/services/health.js');
     for (const check of databaseChecks()) (check.ok ? info : warn)(`${check.kind}: ${check.detail}`);
-    if (!fs.existsSync(dbFile()) && !fs.existsSync(`${dbFile()}.safety.json`)) { info('No database yet'); return; }
+    const presence = dbPresence(dbFile());
+    if (presence === 'new') { info('Live database missing; no previous state found. Created on first worker start.'); return; }
+    if (presence === 'missing' || presence === 'empty') {
+      bad(presence === 'missing' ? 'Live database is missing; previous installation evidence exists.' : 'Live database is zero bytes, not a new database.');
+      problems.push('Preserve the volume. In local control review Database needs attention; otherwise follow docs/tenant-database-safety.md.');
+      return;
+    }
     await initDB({ readOnly: true });
     const stats = dbStats();
     ok(`read-only integrity check passed — ${stats.contacts} contacts, ${stats.messages} messages, ${stats.leads} leads`);
@@ -512,13 +531,20 @@ async function checkWhatsApp() {
   const { readLock, pidAlive } = await import('../src/services/instanceLock.js');
   const lock = readLock();
   if (lock?.pid) info(`Session worker PID ${Number(lock.pid)} (${pidAlive(lock.pid) ? 'running locally' : 'not running locally'})`);
-  if (process.platform === 'win32') {
+  if (process.platform === 'win32' && localDoctorMode()) info('Use npm run local:procs for this installation’s controller, npm wrapper and worker PIDs.');
+  else if (process.platform === 'win32') {
     try {
       const { windowsWorkers } = await import('../src/services/workerProcesses.js');
       const { npm, workers } = windowsWorkers();
       info(`npm wrapper PIDs: ${npm.join(', ') || 'none'} (not workers); app entrypoint PIDs: ${workers.join(', ') || 'none'}`);
       if (workers.length > 1) warn('Multiple app entrypoints; compare their session folders and port before stopping anything.');
     } catch { warn('Windows process inventory unavailable; compare the session lock PID in Task Manager.'); }
+  }
+  if (localDoctorMode()) {
+    const { startChecklist } = await import('../platform/local/start-checklist.js');
+    const { layoutFor } = await import('../platform/local/files.js');
+    info(startChecklist(layoutFor(), process.env).session + ' Use the private control page to link.');
+    return;
   }
   const dir = config.paths.sessions;
   const files = fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.endsWith('.json')) : [];
@@ -1071,7 +1097,7 @@ async function checkHealthAndPrivacy() {
     if (!snap.failing.length) ok('nothing failing right now');
 
     const webhook = String(process.env.ALERT_WEBHOOK_URL || '').trim();
-    if (webhook) ok(`second channel configured (${webhook.replace(/[?#].*$/, '')})`);
+    if (webhook) ok('second alert channel configured.');
     else {
       warn('no ALERT_WEBHOOK_URL — if WhatsApp is the thing that is down, the alert cannot reach you');
       notes.push('Set ALERT_WEBHOOK_URL to any endpoint that accepts a POST (ntfy, Slack, a webhook.site URL).');
@@ -1292,7 +1318,9 @@ async function main() {
     const {doctor} = await import('../platform/local/doctor.js');
     const result = doctor();
     result.ok.forEach(ok); result.warnings.forEach(warn); result.errors.forEach(bad);
-    process.exitCode = result.errors.length ? 1 : 0;
+    info('Legal publication placeholders are not required for private local control.');
+    await checkMemory();
+    process.exitCode = result.errors.length || problems.length ? 1 : 0;
     return;
   }
 
@@ -1308,13 +1336,17 @@ async function main() {
 
   if (want('platform') && (process.env.PLATFORM_ENABLED || only === 'platform')) {
     section('Customer platform');
-    const { doctorDiagnostics, remedy } = await import('../platform/diagnostics.js');
-    const check = await doctorDiagnostics();
-    for (const code of check.errors) { bad(remedy[code]); problems.push(code); }
-    for (const code of check.warnings) warn(remedy[code]);
-    for (const issue of check.legal?.warnings || []) warn('Legal publication: ' + issue + ' — review public facts, settings and effective release at /platform/operator/legal.');
-    if (!check.enabled) info('Platform disabled.');
-    else if (!check.errors.length && !check.warnings.length) ok('Configuration and stored key envelopes checked.');
+    if (localDoctorMode()) {
+      info('Legal publication placeholders are for a public hosted deployment, not a local start requirement.');
+    } else {
+      const { doctorDiagnostics, remedy } = await import('../platform/diagnostics.js');
+      const check = await doctorDiagnostics();
+      for (const code of check.errors) { bad(remedy[code]); problems.push(code); }
+      for (const code of check.warnings) warn(remedy[code]);
+      for (const issue of check.legal?.warnings || []) warn('Legal publication: ' + issue + ' — review public facts, settings and effective release at /platform/operator/legal.');
+      if (!check.enabled) info('Platform disabled.');
+      else if (!check.errors.length && !check.warnings.length) ok('Configuration and stored key envelopes checked.');
+    }
   }
   if (want('secrets','platform','media')) {
     const {keySecretProblem, tenantTokenProblem} = await import('../platform/crypto.js');
