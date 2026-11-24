@@ -1,0 +1,69 @@
+// Inert until the supervisor has installed containment. IPC only: no listening
+// control socket and no credentials, QR, chat or provider errors on stdout.
+if (!process.send || process.env.LOCAL_CONTROL_WORKER !== '1') process.exit(1);
+let stopping = false;
+function stop() {
+  if (stopping) return;
+  stopping = true;
+  if (process.platform !== 'win32') {
+    try {
+      process.kill(-process.pid, 'SIGTERM');
+    } catch {}
+  }
+  process.emit('SIGTERM');
+  process.exit(0);
+}
+process.once('disconnect', stop);
+process.on('message', (m) => {
+  if (m?.op === 'stop') stop();
+});
+process.once('message', async (m) => {
+  if (m?.op !== 'boot') return stop();
+  try {
+    const { boot } = await import('../../src/boot.js'),
+      { botState: s } = await import('../../src/state.js');
+    const { get, all } = await import('../../src/utils/db.js');
+    const { keyStatus, PROVIDERS } = await import('../../src/services/keyChain.js');
+    let last = null,
+      alerts = [],
+      initialized = false,
+      checkedHistory = false,
+      at = 0;
+    function report() {
+      if (!process.connected) return stop();
+      if (initialized && Date.now() - at > 10000) {
+        at = Date.now();
+        if (!checkedHistory && !last)
+          last =
+            get("SELECT created_at FROM messages WHERE role='user' ORDER BY id DESC LIMIT 1")?.created_at ||
+            null;
+        checkedHistory = true;
+        alerts = all("SELECT kind FROM incidents WHERE status='open' ORDER BY id DESC LIMIT 20").map((i) =>
+          String(i.kind)
+            .replace(/[^a-z_]/g, '')
+            .slice(0, 32)
+        );
+      }
+      const providers = Object.fromEntries(PROVIDERS.map((k) => [k, keyStatus(k).map((slot) => slot.state)]));
+      process.send({ type: 'state', status: s.status, last, alerts, providers, qr: s.qr, code: s.pairingCode });
+    }
+    const timer = setInterval(report, 1000);
+    timer.unref();
+    await boot({
+      onIncoming: (msg) => {
+        if (!msg.fromMe) last = new Date().toISOString();
+      },
+    });
+    initialized = true;
+    report();
+  } catch (e) {
+    process.send?.(
+      {
+        type: 'failed',
+        reason:
+          e.code === 'EADDRINUSE' ? 'Worker port is in use.' : 'Worker could not start. Run local doctor.',
+      },
+      () => process.exit(1)
+    );
+  }
+});

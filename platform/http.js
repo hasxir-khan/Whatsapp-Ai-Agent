@@ -70,7 +70,7 @@ export function sendText(res, status, text, extra = {}) {
 /** Read a small JSON body. Refuses anything bigger instead of buffering it. */
 export function readJsonBody(req, { limit = JSON_LIMIT, timeoutMs = 10000 } = {}) {
   return new Promise((resolve) => {
-    let raw = '';
+    const chunks = [];
     let size = 0;
     let done = false;
     const finish = (value) => {
@@ -83,14 +83,17 @@ export function readJsonBody(req, { limit = JSON_LIMIT, timeoutMs = 10000 } = {}
     timer.unref?.();
 
     req.on('data', (chunk) => {
+      if (done) return;
       size += chunk.length;
       if (size > limit) {
         finish({ ok: false, error: 'too_large', status: 413 });
         return;
       }
-      raw += chunk;
+      chunks.push(Buffer.from(chunk));
     });
     req.on('end', () => {
+      if (done) return;
+      const raw = Buffer.concat(chunks).toString('utf8');
       if (!raw.trim()) return finish({ ok: true, body: {} });
       try {
         const parsed = JSON.parse(raw);

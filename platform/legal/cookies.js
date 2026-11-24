@@ -77,10 +77,10 @@ export function inventory(marketing = false, id = null) {
 }
 // All platform HTTP emissions pass here. The optional external library may
 // create GA cookies in the consented marketing frame; our server only deletes them.
-export function cookieHeaders(value) {
+export function cookieHeaders(value, { secure = secureOrigin() } = {}) {
   for (const line of [value].flat()) {
     const name = String(line).split('=')[0];
-    const known = Object.keys(jar).some((k) => name === cookieName(k, k === 'choice' || secureOrigin()));
+    const known = Object.keys(jar).some((k) => name === cookieName(k, k === 'choice' || secure));
     if (
       /[\r\n]/.test(line) ||
       (!known && !/^_ga(?:_[A-Z0-9]{4,20})?=; Path=\/; Max-Age=0; SameSite=Strict; Secure$/.test(line))

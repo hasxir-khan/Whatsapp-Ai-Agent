@@ -47,6 +47,7 @@ const BLOCKED_PATHS = [
   // .env.example is the template; .env and .env.local are the secrets.
   { name: '.env file', re: /(^|\/)\.env(\.(?!example$|sample$|template$|dist$)[A-Za-z0-9_-]+)?$/ },
   { name: 'WhatsApp session folder', re: /(^|\/)(sessions?|auth_info|baileys_store)\//i },
+  { name: 'local control state', re: /(^|\/)\.local-control\// },
   { name: 'database / runtime data', re: /(^|\/)(data|tenants|tmp)\// },
   { name: 'owner profile', re: /(^|\/)config\/owner\.json$/ },
   { name: 'MCP server list', re: /(^|\/)config\/mcp\.servers\.json$/ },

@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Local control · WhatsApp assistant</title>
+    <link rel="stylesheet" href="/platform/local.css" />
+    <script defer src="/platform/local.js"></script>
+  </head>
+  <body>
+    <header>
+      <div class="wrap bar">
+        <span class="brand">WhatsApp assistant</span><span class="tag">Local control</span
+        ><button id="logout" hidden>Sign out</button>
+      </div>
+    </header>
+    <main class="wrap">
+      <p id="notice" role="status" aria-live="polite"></p>
+      <aside id="warning" hidden>
+        Remote access is enabled. Use a trusted HTTPS connection. Do not expose the internal HTTP port.
+      </aside>
+      <section id="auth" class="card narrow" hidden>
+        <p class="eyebrow">Owner access</p>
+        <h1 id="auth-heading">Sign in</h1>
+        <p id="auth-hint"></p>
+        <form id="login">
+          <label
+            >Owner password<input
+              id="password"
+              type="password"
+              required
+              maxlength="200"
+              autocomplete="current-password" /></label
+          ><label id="token-label" hidden
+            >Remote access token<input id="token" type="password" autocomplete="off" /></label
+          ><button class="primary" id="submit">Sign in</button>
+        </form>
+      </section>
+      <div id="desk" hidden>
+        <p class="eyebrow">Your installation</p>
+        <h1>Assistant control</h1>
+        <p class="lede">Manage the worker that uses your existing WhatsApp session and business profile.</p>
+        <nav aria-label="Local controls">
+          <a href="#overview">Overview</a><a href="#device">WhatsApp</a><a href="#keys">AI keys</a
+          ><a href="#settings">Settings</a>
+        </nav>
+        <section class="card" id="overview">
+          <div class="heading">
+            <h2>Worker</h2>
+            <strong class="tag" id="state">Checking…</strong>
+          </div>
+          <dl>
+            <dt>Transport</dt>
+            <dd id="transport"></dd>
+            <dt>Last incoming message</dt>
+            <dd id="last"></dd>
+            <dt>Health alerts</dt>
+            <dd id="alerts"></dd>
+          </dl>
+          <p id="pending" hidden>Saved settings are waiting. Restart the worker to apply them.</p>
+          <div class="actions">
+            <button class="primary" data-action="start">Start answering</button
+            ><button data-action="stop">Stop worker</button
+            ><button data-action="restart">Restart worker</button>
+          </div>
+        </section>
+        <section class="card" id="device">
+          <h2>Link WhatsApp</h2>
+          <p id="link-help">
+            Linking does not answer customers. On your phone open WhatsApp → Linked devices. After linking,
+            choose Start answering above.
+          </p>
+          <div id="baileys">
+            <div class="actions">
+              <button data-action="qr">Show QR</button
+              ><label
+                >Device number with country code<input id="pair-number" type="tel" autocomplete="off" /></label
+              ><button data-action="pair">Request pairing code</button>
+            </div>
+            <div id="link-result" aria-live="polite">
+              <img id="qr" alt="WhatsApp device linking QR" hidden /><strong id="code"></strong>
+            </div>
+            <div class="actions">
+              <button data-action="relink">Relink device</button
+              ><button data-action="disconnect">Disconnect device</button>
+            </div>
+          </div>
+        </section>
+        <section class="card" id="keys">
+          <h2>AI provider keys</h2>
+          <p>
+            Provider keys saved here are encrypted. The original .env is never changed. Disabling a provider
+            also blocks its environment keys until you select Use environment.
+          </p>
+          <div id="providers"></div>
+        </section>
+        <section class="card" id="settings">
+          <h2>Assistant settings</h2>
+          <p id="target">Loading settings…</p>
+          <label
+            >Find a setting<input
+              id="filter"
+              type="search"
+              placeholder="Try languages, catalog, or owner number"
+          /></label>
+          <div id="fields"></div>
+          <div class="actions">
+            <button class="primary" id="save">Save changes</button><button id="undo">Undo last save</button
+            ><button id="reload">Reload settings</button>
+          </div>
+        </section>
+      </div>
+    </main>
+  </body>
+</html>

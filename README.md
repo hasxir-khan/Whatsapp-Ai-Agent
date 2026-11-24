@@ -51,6 +51,8 @@ Everything the demo writes lives in `./demo` and is gitignored; delete the folde
 
 ## Contents
 
+**Running your existing bot on a Windows laptop?** [Local control mode (Windows)](#local-control-mode-windows) starts the owner UI without a hosted account.
+
 1. [What it does](#what-it-does)
 2. [Enable the bot — step by step](#enable-the-bot--step-by-step)
 3. [Add your own API keys](#add-your-own-api-keys)
@@ -3759,6 +3761,50 @@ covered by `test/68`, `test/69` and ten golden scenarios.
 
 ---
 
+## Local control mode (Windows)
+
+**One owner, one installation, one worker.** This opens the platform directly on your existing bot, without signing up for a hosted account. Nothing changes for `npm start` with the platform flag off. You don't need an email address, a mail adapter, a dev verification code or a second copy of your WhatsApp login.
+
+**Five-minute setup** (after dependencies are installed):
+
+1. Stop the existing bot in its own window first. Don't run `npm run all`, a Windows service or a second copy against the same session. In a private PowerShell window, from the repository folder:
+   ```powershell
+   Set-Location -LiteralPath 'C:\Work\WhatsApp AI Agent'
+   npm.cmd install --include=optional  # first install / after updating dependencies
+   npm.cmd run start:platform
+   ```
+   Node 22 LTS is recommended. `npm.cmd` also works where PowerShell disallows `npm.ps1`. On a developer installation with no hosted session secret or public URL, `$env:PLATFORM_ENABLED='1'; npm.cmd start` selects the same mode. The explicit `start:platform` command doesn't need that variable. A configured hosted installation keeps its existing mount; `PLATFORM_MODE=hosted` makes that explicit. `PLATFORM_MODE=local` explicitly selects local when `PLATFORM_ENABLED=1`.
+2. Open the **private, one-use link** in that window. It is valid for five minutes. The usual address is `http://127.0.0.1:3200/platform/app`; the address alone is **not** a login. Create a local password. On subsequent visits you can use that password. The link is removed from the browser address before exchange; an HttpOnly cookie keeps the browser signed in. Nothing secret is sent to the normal log. Do not share or record the terminal, link, device QR or pairing code.
+3. The worker starts **stopped**. Open **Settings**, check both the owner number and the reply policy (especially friends/allowlist on a personal handset), then save. Under **AI provider keys**, either leave an existing `.env` key active or paste a replacement into the encrypted-key field. The page names the source; it never displays a key. Without a configured provider, don't expect model-generated answers.
+4. **Already linked?** Choose **Start answering**. Otherwise choose **Show QR**, or enter the **device** number and request a pairing code. On the phone use **WhatsApp → Linked devices → Link a device**. Link-only mode does not answer customers. Wait for **connected**, then choose **Start answering**. The owner-command number setting alone does not change which phone is linked. The unofficial linked-device transport is not the official Cloud API; Cloud installations use their existing signed webhook instead of QR.
+5. Check the transport, worker state, observed incoming message time, provider state and alerts. **Stop worker** leaves the platform and login intact. **Restart worker** applies saved settings; the UI marks pending changes. Key changes restart an active worker so revoked credentials aren't left running. `Ctrl+C` closes the controller and its worker. On Windows each worker must enter a kill-on-close Job Object before it can boot; there is no detached `node.exe` fallback.
+
+**What is adopted?** The launcher registers the current `CONFIG_DIR`, `ENV_FILE`, `SESSION_FOLDER`, `DATA_DIR`, `TMP_DIR` and original `TENANT`. It never copies, moves, resets or opens the bot DB for adoption; it doesn't start a trial or rewrite the profile/`.env`. First adoption keeps exclusive timestamped, byte-exact backups of existing `owner.json` and `owner.local.json` in `.local-control/backups/`. Relaunching does not adopt again. No live profile yet? The example is read-only until the first save. A save validates against `profile.js`, backs up the previous bytes, then atomically replaces the highest private profile layer (`owner.local.json` if present, otherwise `owner.json`). Non-secret local worker preferences in `_localControl` take precedence over their dotenv equivalents **only for a locally supervised worker**. Unknown profile fields survive unrelated edits. Use **Undo last save** for the most recent edit. External edits and changed installation paths are not silently rolled back.
+
+**Troubleshooting**
+
+| Symptom | What to do |
+|---|---|
+| Platform port busy | Run the PowerShell command below; identify the process before stopping anything. `npm.cmd run start:platform -- --next-port` tries the next available port (up to 20 later). `PLATFORM_PORT` chooses a fixed one. A second controller for the same installation is still refused. |
+| No login link / expired link | Use the saved password or close and relaunch in a private interactive console. Redirected stderr, CI and services do **not** receive a sign-in link or terminal QR. |
+| Forgot password | With the controller stopped, run `npm.cmd run start:platform -- --reset-password`. Relaunch on loopback and create a new password using the new link. This does not reset keys, WhatsApp or data. |
+| No QR / code | Confirm the transport is Baileys and optional dependencies installed. Open **Show QR** and keep the page open; the QR rotates. Already connected means no new QR is needed. Optional private console display: `npm.cmd run start:platform -- --terminal-qr`. A code isn't a QR: pick “link with phone number” on the handset. |
+| Wrong or revoked device | **Disconnect device** stops the worker; only after confirmation does it clear recognized local WhatsApp auth files under the session lock. Also remove the device in the phone's Linked devices. **Relink device** explicitly unlinks first and starts a fresh link-only process. Neither action deletes messages or the session directory. An old `WA_SESSION` blob is not restored by a local worker. |
+| Worker won't start / repeated restarts | `npm.cmd run doctor -- local` is read-only. It checks exposure, competing locks, adoption backups, stored envelopes and file protection. Stop the old bot; never delete a live lock or kill all Node processes. Crashes retry with increasing delays, then stop after five retries. Install optional `koffi` if Windows job assignment fails; permissions or restrictive hosting jobs can also prevent it. |
+| Edited `.env` manually | Relaunch the controller to read the changed environment. **Disable** a provider blocks all its dotenv aliases; only **Use environment** opts back in. |
+| Return to classic mode | Stop the controller, run `npm.cmd run start:platform -- --rollback`, unset the local platform opt-in, and run `npm.cmd start`. Rollback restores only recognized local profile edits to the adoption baseline and unregisters it. If files changed outside local control, it refuses rather than clobbering them. The private backups, password and key store remain; sessions, `.env` and data are untouched. |
+
+```powershell
+Get-NetTCPConnection -State Listen -LocalPort 3200 | Select-Object LocalAddress,LocalPort,OwningProcess
+# For the PID shown above: Get-Process -Id <PID>
+```
+
+**Keys and network access.** Local control uses the platform's AES-256-GCM encryption. If no `PLATFORM_KEY_SECRET` is supplied, first run generates a private master in `.local-control/master.key`, separate from login credentials. Back up that master **and** the matching ciphertext (`provider-keys.json`) privately, offline, under encryption. Standard bot exports contain neither. A wrong or missing master for an existing key store fails closed; do not generate a replacement over it. POSIX directories/files are 0700/0600 where supported. Windows `chmod` is not a user-only ACL: use a folder private to your Windows account and inspect `icacls .local-control` before storing keys. A process running as your OS user can access them. Do not commit, share or sync this folder unencrypted.
+
+Loopback is the default even if the classic bot's `HOST` was public. Do **not** tunnel the loopback login page. For intentional remote use, first create the owner on loopback; configure `PLATFORM_HOST`, a separate strong random `LOCAL_CONTROL_TOKEN` (32+ characters), and the exact HTTPS `PLATFORM_PUBLIC_URL`. Terminate TLS at a trusted reverse proxy, preserve its canonical Host and firewall the internal HTTP port. Remote login requires **both** the token and password; remote bootstrap links are refused. Local production mode also requires HTTPS and refuses `PLATFORM_DEV_SHOW_CODES`; it does not relax hosted production checks. Baileys local workers expose no second dashboard. For Cloud API, forward **only** the signed webhook path to the worker's loopback `PORT` (default 3000), not to the control UI.
+
+[Implementation map, offline checks and real-device acceptance checklist](docs/local-control.md).
+
 ## Platform architecture — the control plane and the bot workers
 
 Phase 7 Part 1 adds a **customer platform**: people sign up with an email, run a
@@ -3820,7 +3866,9 @@ Three rules keep the layers apart:
 | `PLATFORM_BLOCK_DISPOSABLE` | off | Refuse disposable mail domains outright instead of flagging them. |
 | `PLATFORM_DB_DIALECT` | `sqlite` | Keep `sqlite` in deployments. `postgres` translates placeholders and core DDL only; it does not connect to a Postgres server. |
 
-### Run it locally
+### Run the hosted control plane locally
+
+For an existing single-bot install, use [Local control mode (Windows)](#local-control-mode-windows) instead. The commands below exercise the hosted signup flow.
 
 ```bash
 # 1. Generate and SAVE PLATFORM_KEY_SECRET once (openssl rand -base64 48).

@@ -99,7 +99,7 @@ export function buildBundle({ slug = 'default', dir, withKeys = false, withSessi
       const raw = fs.readFileSync(path.join(dir, '.env'));
       // Omit the whole file rather than trying to redact dotenv quoting, export
       // prefixes, multiline values, comments and duplicate assignments.
-      if (/PLATFORM_(?:KEY_SECRET|TENANT_TOKEN|OPERATOR_TOKEN|OPERATOR_TOTP_SECRET)/i.test(raw.toString('utf8')))
+      if (/(?:LOCAL_CONTROL_TOKEN|PLATFORM_(?:KEY_SECRET|TENANT_TOKEN|OPERATOR_TOKEN|OPERATOR_TOTP_SECRET))/i.test(raw.toString('utf8')))
         skipped.push('.env (protected platform secrets; restore from your secret manager)');
       else files['.env'] = raw.toString('base64');
     }

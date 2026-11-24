@@ -63,3 +63,6 @@ qr-*.png
 *.db.safety.json
 *.db.restore-test.json
 *.partial-*
+
+# Single-owner local control: credentials, ciphertext, original profiles and lock.
+.local-control/

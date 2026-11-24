@@ -258,6 +258,7 @@ export class BaileysTransport extends Transport {
           const code = await sock.requestPairingCode(config.session.pairingNumber);
           botState.pairingCode = code;
           setStatus('pairing');
+          if (process.env.LOCAL_CONTROL_WORKER === '1') return; // delivered only over private IPC
           console.log(`\n📞 Pairing code for +${config.session.pairingNumber}: ${code}`);
           console.log('   WhatsApp → Linked devices → Link with phone number → enter the code\n');
         } catch (err) {
@@ -271,14 +272,16 @@ export class BaileysTransport extends Transport {
 
       if (qr) {
         setQr(qr);
-        try {
-          const ascii = await QRCode.toString(qr, { type: 'terminal', small: true });
-          console.log(ascii);
-          await QRCode.toFile(config.paths.qr, qr, { width: 420, margin: 1 });
-          console.log(`\n📸 QR ready — scan it, or open the dashboard: http://localhost:${config.server.port}`);
-          console.log('   WhatsApp → Linked devices → Link a device\n');
-        } catch (err) {
-          console.error('QR render error:', err.message);
+        if (process.env.LOCAL_CONTROL_WORKER !== '1') {
+          try {
+            const ascii = await QRCode.toString(qr, { type: 'terminal', small: true });
+            console.log(ascii);
+            await QRCode.toFile(config.paths.qr, qr, { width: 420, margin: 1 });
+            console.log(`\n📸 QR ready — scan it, or open the dashboard: http://localhost:${config.server.port}`);
+            console.log('   WhatsApp → Linked devices → Link a device\n');
+          } catch (err) {
+            console.error('QR render error:', err.message);
+          }
         }
       }
 

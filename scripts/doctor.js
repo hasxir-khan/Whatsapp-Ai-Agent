@@ -1287,6 +1287,15 @@ async function main() {
   const only = args.filter((a) => !a.startsWith('--')).join(' ').toLowerCase().trim();
   const want = (...names) => !only || names.some((n) => n.includes(only) || only.includes(n));
 
+  if (['local','local-control'].includes(only)) {
+    section('Local control (read-only)');
+    const {doctor} = await import('../platform/local/doctor.js');
+    const result = doctor();
+    result.ok.forEach(ok); result.warnings.forEach(warn); result.errors.forEach(bad);
+    process.exitCode = result.errors.length ? 1 : 0;
+    return;
+  }
+
   // Fleet mode: validate every user of this installation in one pass.
   if (['all', 'fleet', 'tenants', 'users'].includes(only)) {
     await checkFleet({ live: flags.includes('live'), json: flags.includes('json') });

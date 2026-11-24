@@ -14,6 +14,8 @@ import { startBilling, stopBilling } from './billing/jobs.js';
 
 import { startReportImporter, stopReportImporter } from './reportStore.js';
 import http from 'node:http';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { platformEnabled, platformMisconfigured, platformPort, platformSecret, platformDir, transportProblem } from './env.js';
 import { ensurePlatformDb, flush } from './db.js';
 import { handlePlatformRoute } from './routes.js';
@@ -51,7 +53,7 @@ export function shutdownPlatform() {
 }
 
 // ── standalone app ──────────────────────────────────────────
-export function createPlatformServer() {
+export function createPlatformServer({ route = handlePlatformRoute } = {}) {
   return http.createServer(async (req, res) => {
     let url;
     try {
@@ -62,7 +64,7 @@ export function createPlatformServer() {
       return;
     }
     try {
-      if (await handlePlatformRoute(req, res, url)) return;
+      if (await route(req, res, url)) return;
       if (url.pathname === '/health') {
         res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
         res.end(JSON.stringify({ ok: true, platform: platformEnabled() }));
@@ -114,7 +116,7 @@ async function main() {
 
 const isDirect = (() => {
   try {
-    return process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href;
+    return process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
   } catch {
     return false;
   }

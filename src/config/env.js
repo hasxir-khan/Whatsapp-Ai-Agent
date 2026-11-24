@@ -8,7 +8,9 @@ import path from 'node:path';
 import dotenv from 'dotenv';
 
 // A tenant may point at its own env file; the default install uses ./.env
-dotenv.config({ path: process.env.ENV_FILE || '.env' });
+// The local supervisor already selected this worker’s dotenv values. Never reload
+// the control plane’s secrets (or a revoked provider alias) in that child.
+if (process.env.LOCAL_CONTROL_WORKER !== '1') dotenv.config({ path: process.env.ENV_FILE || '.env' });
 
 const ROOT = process.cwd();
 
@@ -60,7 +62,7 @@ export function normalizePhone(input) {
 export const DEFAULT_OWNER_NUMBER = '920000000000';
 
 // ── owner / persona knowledge base ──────────────────────────
-function deepMerge(base, override) {
+export function deepMerge(base, override) {
   if (Array.isArray(base) || Array.isArray(override)) return override ?? base;
   if (typeof base !== 'object' || base === null) return override ?? base;
   if (typeof override !== 'object' || override === null) return base;

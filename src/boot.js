@@ -121,7 +121,7 @@ function reportOnline(t) {
   }
 }
 
-export async function boot({ handleRoute = null, publicRoute = null } = {}) {
+export async function boot({ handleRoute = null, publicRoute = null, onIncoming = null } = {}) {
   banner();
 
   const problems = assertConfig();
@@ -135,7 +135,7 @@ export async function boot({ handleRoute = null, publicRoute = null } = {}) {
   // keys, which is what makes outgoing messages unreadable on the other phone.
   // (A lock file cannot see another container — see the README on single replica
   // and a persistent sessions volume.)
-  if (config.transport === 'baileys') {
+  if (config.transport === 'baileys' || process.env.LOCAL_CONTROL_WORKER === '1') {
     const lock = acquireSessionLock();
     if (!lock.ok) {
       console.error(`\n${lockRefusalMessage(lock.holder, lock.path)}\n`);
@@ -229,6 +229,7 @@ export async function boot({ handleRoute = null, publicRoute = null } = {}) {
   // Register before connecting: a webhook can arrive the instant we are live.
   transport.onMessage(async (incoming) => {
     bumpStat('received');
+    onIncoming?.(incoming);
     try {
       await handleIncoming(transport, incoming);
     } catch (err) {

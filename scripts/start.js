@@ -5,6 +5,8 @@ import '../src/config/env.js'; // reads ENV_FILE before deciding what to mount
 async function start() {
   let handleRoute = null, publicRoute = null;
   if (!process.env.TENANT_WORKER_MODE && /^(1|true|yes|on)$/i.test((process.env.PLATFORM_ENABLED || '').trim())) {
+    const { useLocalControl } = await import('../platform/local/mode.js');
+    if (useLocalControl(process.env)) return (await import('./local-control.js')).main();
     const platform = await import('../platform/index.js');
     await platform.initPlatform(); // refuse insecure production auth before bot boot or listen
     handleRoute = platform.handlePlatformRoute;
