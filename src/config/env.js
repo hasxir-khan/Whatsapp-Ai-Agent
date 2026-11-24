@@ -139,7 +139,6 @@ export function reloadProfile() {
     config.bot.name = fresh.bot?.name || `${config.owner.name}'s Assistant`;
     config.bot.persona = fresh.bot?.persona || '';
     config.bot.disclosure = fresh.bot?.disclosure;
-    config.bot.maxBubbles = toInt(process.env.MAX_BUBBLES, toInt(fresh.bot?.maxBubbles, 3));
     config.bot.pretendHuman = toBool(process.env.PRETEND_HUMAN, fresh.bot?.pretendHuman ?? false);
   }
   return fresh;
@@ -172,7 +171,6 @@ export const config = {
     pretendHuman: toBool(process.env.PRETEND_HUMAN, ownerProfile.bot?.pretendHuman ?? false),
     disclosure: ownerProfile.bot?.disclosure,
     persona: ownerProfile.bot?.persona || '',
-    maxBubbles: toInt(process.env.MAX_BUBBLES, toInt(ownerProfile.bot?.maxBubbles, 3)),
     replyLanguageMode: process.env.REPLY_LANGUAGE_MODE || 'mirror', // mirror | owner | english
   },
 
@@ -534,13 +532,13 @@ export const config = {
 export function isFriend(number) {
   const friends = config.owner.profile?.owner?.friends || [];
   const digits = normalizePhone(number);
-  return friends.some((f) => normalizePhone(f.number) === digits);
+  return friends.some((f) => normalizePhone(typeof f === 'string' ? f : f?.number) === digits);
 }
 
 export function friendName(number) {
   const friends = config.owner.profile?.owner?.friends || [];
   const digits = normalizePhone(number);
-  const match = friends.find((f) => normalizePhone(f.number) === digits);
+  const match = friends.find((f) => normalizePhone(typeof f === 'string' ? f : f?.number) === digits);
   return match?.name || null;
 }
 

@@ -15,6 +15,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { config, reloadProfile } from '../config/env.js';
 
+import { respondPolicy } from './respond.js';
+
 export { reloadProfile };
 
 // A single validator for `business.conversation`, living next to the defaults it
@@ -116,7 +118,7 @@ export const FEATURE_LABELS = {
   mcpTools: 'Operator-approved external tool servers (MCP), read-only unless writes are switched on',
   mcpWriteTools: 'Allow MCP tools that take actions — still needs the customer to confirm each one',
   healthAlerts: 'Tell the owner when WhatsApp, the AI, disk, backups or an unanswered chat go wrong',
-  privacyTools: 'Data export and deletion: .export <number>, .forget <number> <number>',
+  privacyTools: 'Contact exports and customer deletion requests (.contact and .forget are always available to the owner)',
   sourceLinks: 'Tracked wa.me links, QR codes and printable posters: .link, .links, .qr, .poster',
   multiAgent: 'Custom named assistants per business, routed automatically (.agents, .agent)',
   marketingAgents: 'Owner-facing marketing team: plan, content, offers, promos, reviews, channels, ad copy (.marketing)',
@@ -491,6 +493,12 @@ export function setPath(dotted, value) {
     if (check.errors.length) throw new Error(check.errors[0]);
   }
 
+  if (parts[0] === 'business' && (parts.length === 1 || parts[1] === 'respond')) {
+    const next = deepMerge(profile(), patch);
+    const { errors } = respondPolicy(next.business?.respond, next.owner?.friends);
+    if (errors.length) throw new Error(errors[0]);
+  }
+
   // Owner decisions: the team, the chains and the proof rules are checked before
   // the write, so a bad chain (a member who is not on the team, a negative
   // delay) is refused instead of saved and quietly ignored at 2 a.m.
@@ -581,6 +589,7 @@ export function validateProfile(p = profile(), decisionContext) {
   decisionsCheck.warnings.forEach((w) => push(warnings, w));
 
   const b = p.business || {};
+  if (b.respond !== undefined) errors.push(...respondPolicy(b.respond, p.owner?.friends).errors);
   for (const key of ['name', 'type', 'city', 'hours']) {
     if (!b[key]) push(warnings, `business.${key} is empty — the bot will stay vague about it`);
   }

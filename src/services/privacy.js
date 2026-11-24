@@ -74,7 +74,8 @@ function safeJson(text) {
  * Everything this bot holds about one number, as JSON.
  * Read-only: building an export must never change a row.
  */
-export function exportContact(rawNumber) {
+export function exportContact(rawNumber, { includeInactive = false } = {}) {
+  const include = flag => includeInactive || featureOn(flag);
   const number = normalizePhone(rawNumber);
   if (!number) return { ok: false, reason: 'invalid_number' };
   const jid = jidFor(number);
@@ -109,24 +110,24 @@ export function exportContact(rawNumber) {
   // Phase 6: which custom agent held this conversation, and what it did.
   // Empty unless the owner switched multiAgent on, so an existing export is
   // byte-identical when the feature is off.
-  const agentChats = featureOn('multiAgent')
+  const agentChats = include('multiAgent')
     ? all('SELECT agent, handoffs, updated_at FROM agent_chats WHERE chat = ? OR chat = ?', [number, jid])
     : [];
-  const agentEvents = featureOn('multiAgent')
+  const agentEvents = include('multiAgent')
     ? all('SELECT agent, kind, detail, created_at FROM agent_events WHERE chat = ? OR chat = ?', [number, jid])
     : [];
   // Phase 6 Part 2: the promo messages we sent this contact are their data too.
   // Only included when the marketing team is on, so other exports do not change.
-  const growthMessages = featureOn('marketingAgents')
+  const growthMessages = include('marketingAgents')
     ? all('SELECT agent, reason, result, created_at FROM growth_sends WHERE number = ?', [number])
     : [];
   // Phase 6 Part 3: every decision the brain took about this chat, and every
   // experiment it put this contact in. Only when the flag is on, so other
   // exports keep their exact shape.
-  const brainDecisions = featureOn('businessBrain')
+  const brainDecisions = include('businessBrain')
     ? all('SELECT kind, action, rationale, outcome, created_at FROM brain_decisions WHERE chat = ? OR chat = ?', [number, jid])
     : [];
-  const experimentSends = featureOn('businessBrain')
+  const experimentSends = include('businessBrain')
     ? all('SELECT experiment_id, variant, outcome, created_at FROM experiment_sends WHERE number = ?', [number])
     : [];
   // Outgoing messages held only so a recipient's retry can be answered. They are
@@ -139,7 +140,7 @@ export function exportContact(rawNumber) {
   // Owner decisions: the payment proofs this person sent (their reading and the
   // checks — never the image bytes) and the request history that hangs off them.
   // Only when the flags are on, so an existing export keeps its exact shape.
-  const decisionsOn = featureOn('ownerDecisions') || featureOn('paymentReview');
+  const decisionsOn = include('ownerDecisions') || include('paymentReview');
   const paymentProofs = decisionsOn ? proofsForExport(number) : [];
   const decisionRequests = decisionsOn
     ? all('SELECT id, type, order_id, status, created_at, resolved_at, resolved_by, reason_code, reason_text FROM decision_requests WHERE contact = ?', [number])
@@ -168,11 +169,14 @@ export function exportContact(rawNumber) {
           currency: contact.currency,
           isBlocked: Boolean(contact.is_blocked),
           pausedUntil: contact.bot_paused_until,
+          lastManualAt: contact.last_manual_at,
+          notes: contact.notes,
           firstSeen: contact.first_seen,
           lastSeen: contact.last_seen,
           messageCount: contact.message_count,
         }
       : null,
+    summary: get('SELECT summary, updated_at FROM summaries WHERE number=?', [number]),
     messages: messages.map((m) => ({ ...m, meta: m.meta ? safeJson(m.meta) : null })),
     facts,
     leads,
@@ -193,14 +197,14 @@ export function exportContact(rawNumber) {
     sourceLink,
     orderHistory,
     retryableMessages,
-    ...(featureOn('multiAgent') ? { agentChats, agentEvents } : {}),
-    ...(featureOn('marketingAgents') ? { growthMessages } : {}),
-    ...(featureOn('businessBrain') ? { brainDecisions, experimentSends } : {}),
+    ...(include('multiAgent') ? { agentChats, agentEvents } : {}),
+    ...(include('marketingAgents') ? { growthMessages } : {}),
+    ...(include('businessBrain') ? { brainDecisions, experimentSends } : {}),
     ...(decisionsOn ? { decisionRequests, decisionEvents: decisionHistory, paymentProofs } : {}),
   };
 
   const counts = Object.fromEntries(
-    Object.entries({ messages, facts, leads, bookings, orders, followups, referrals, reviews, intake, calls, intents, consents, tags, notes, sourceLink, orderHistory, retryableMessages, ...(featureOn('multiAgent') ? { agentChats, agentEvents } : {}), ...(featureOn('marketingAgents') ? { growthMessages } : {}), ...(featureOn('businessBrain') ? { brainDecisions, experimentSends } : {}), ...(decisionsOn ? { decisionRequests, decisionHistory, paymentProofs } : {}) })
+    Object.entries({ messages, facts, leads, bookings, orders, followups, referrals, reviews, intake, calls, intents, consents, tags, notes, sourceLink, orderHistory, retryableMessages, ...(include('multiAgent') ? { agentChats, agentEvents } : {}), ...(include('marketingAgents') ? { growthMessages } : {}), ...(include('businessBrain') ? { brainDecisions, experimentSends } : {}), ...(decisionsOn ? { decisionRequests, decisionHistory, paymentProofs } : {}) })
       .map(([key, rows]) => [key, rows.length])
   );
 

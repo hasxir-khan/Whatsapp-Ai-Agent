@@ -7,11 +7,10 @@ import { accepted } from '../services/traffic.js';
 // that used to be sent on its own after the answer. Live testing produced the
 // obvious symptom: two replies to one message, sometimes glued into one bubble.
 //
-// This module is the single place that decides whether a reply may still be
-// sent for this batch. Everything that talks to a customer goes through it, and
-// the second caller is logged instead of sent.
+// This channel arbitrates competing drafts. replyDelivery also reserves the
+// actual wire send, including early paths and helpers below this channel.
 
-import { isPrivateMedia } from '../services/ephemeralMedia.js';
+import { blockExtra } from '../services/replyDelivery.js';
 import * as db from '../utils/db.js';
 
 const answered = new Map(); // chat -> { batch, at }
@@ -46,11 +45,10 @@ export function markAnswered(chat, batch) {
 }
 
 /**
- * The only way a batch talks to the customer.
+ * Arbitrate pipelines composing an answer for the same batch.
  *
  * `say` sends the first message and silently refuses the rest (logging them so
- * the cause is visible in `.debug`). `single()` merges several pieces of text
- * into one message instead of sending two.
+ * the cause is visible in `.accuracy`).
  */
 export function createReplyChannel({
   chat,
@@ -67,26 +65,28 @@ export function createReplyChannel({
 
   const deliver = async (text, opts = {}) => {
     if (!text) return null;
-    if (used) {
-      blocked.push({ ...(isPrivateMedia() ? {} : { text: String(text).slice(0, 120) }), at: Date.now() });
-      try {
-        db.logEvent('duplicate_reply_blocked', chat || null, {
-          label,
-          batch: batch || null,
-          ...(isPrivateMedia() ? {} : { preview: String(text).slice(0, 80) }),
-        });
-      } catch {
-        /* logging must not throw */
-      }
+    if (used || alreadyAnswered(chat, batch)) {
+      blocked.push({ at: Date.now() });
+      blockExtra('reply_channel', chat);
       return null;
     }
     used = true;
     markAnswered(chat, batch);
     const wantsHuman = opts.voice !== undefined || opts.incomingText !== undefined;
-    const result = wantsHuman && sendHuman ? await sendHuman(transport, jid, text, opts)
-      : sendTyping ? await sendTyping(transport, jid, text, opts) : sendPlain ? await sendPlain(text, opts) : null;
+    const result =
+      wantsHuman && sendHuman
+        ? await sendHuman(transport, jid, text, opts)
+        : sendTyping
+          ? await sendTyping(transport, jid, text, opts)
+          : sendPlain
+            ? await sendPlain(text, opts)
+            : null;
     if ((Array.isArray(result) ? result : [result]).some(accepted)) {
-      try { db.logEvent('reply_sent', chat || null, { label, batch: batch || null }); } catch { /* observational */ }
+      try {
+        db.logEvent('reply_sent', chat || null, { label, batch: batch || null });
+      } catch {
+        /* observational */
+      }
     }
     return result;
   };

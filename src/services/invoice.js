@@ -543,14 +543,15 @@ export async function sendInvoice({ transport = null, jid = null, order = null, 
   if (!transport || !jid) return { ok: true, model, buffer, file, sent: false };
 
   try {
-    await sendWithDisclosure(transport, jid, {
+    const message = await sendWithDisclosure(transport, jid, {
       document: buffer,
       mimetype: 'application/pdf',
       fileName: `${model.invoiceNo}.pdf`,
       caption: caption || invoiceCaption(model),
     });
+    if (message?.blocked) return {ok:false, reason:'duplicate_reply'};
     logEvent('invoice_sent', number, { invoice: model.invoiceNo, label: model.label, bytes: buffer.length });
-    return { ok: true, model, buffer, file, sent: true };
+    return { ok: true, model, buffer, file, sent: true, message };
   } catch (err) {
     logEvent('invoice_send_failed', number, err.message);
     return { ok: false, reason: 'send_failed', error: err.message, model, buffer, file };

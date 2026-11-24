@@ -2,32 +2,25 @@
 // Reading PDF / DOCX / TXT briefs, invoices and requirement docs, then turning
 // them into something useful: a summary, or a filled-in project intake.
 
-import { config } from '../config/env.js';
+import { checkBytes, checkTextPages, readWordDocument, DOCUMENT_PAGES, DocumentLimit } from './documentLimits.js';
 import { chatJson, chat, hasLLM } from '../core/llm.js';
 
-export const CHAT_DOC_BYTES = 4 * 1024 * 1024;
-export const CHAT_PDF_PAGES = 8;
-export class DocumentLimit extends Error {}
-
-// Chat uploads are bounded independently of files deliberately imported by the owner.
-export async function extractText(buffer, { mimetype = '', fileName = '', chatUpload = false } = {}) {
+export async function extractText(buffer, { mimetype = '', fileName = '' } = {}) {
   const name = String(fileName || '').toLowerCase();
   const mime = String(mimetype || '').toLowerCase();
 
-  if (chatUpload && buffer.length > CHAT_DOC_BYTES) throw new DocumentLimit('byte_limit');
+  checkBytes(buffer.length);
   try {
-    if (mime.includes('pdf') || name.endsWith('.pdf')) {
-      return cleanText(await pdfToText(buffer, chatUpload));
+    if (buffer.subarray(0, 5).toString() === '%PDF-' || mime.includes('pdf') || name.endsWith('.pdf')) {
+      return cleanText(await pdfToText(buffer));
     }
 
-    if (mime.includes('wordprocessingml') || mime.includes('msword') || name.endsWith('.docx')) {
-      const mammoth = (await import('mammoth')).default;
-      const result = await mammoth.extractRawText({ buffer });
-      return cleanText(result.value);
+    if (buffer.subarray(0, 2).toString() === 'PK' || mime.includes('wordprocessingml') || name.endsWith('.docx')) {
+      return cleanText((await readWordDocument(buffer)) || '');
     }
 
     if (mime.startsWith('text/') || /\.(txt|md|csv|json)$/.test(name)) {
-      return cleanText(buffer.toString('utf8'));
+      return cleanText(checkTextPages(buffer.toString('utf8')));
     }
 
     return null;
@@ -39,7 +32,7 @@ export async function extractText(buffer, { mimetype = '', fileName = '', chatUp
 }
 
 /**
- * Supports pdf-parse v2 (PDFParse class) and the older v1 function API.
+ * Check the page tree before requesting text; refuse readers without a count.
  *
  * pdf-parse's PDF engine wants the native `@napi-rs/canvas` binding, which is an
  * *optional* dependency. On a Cloud-only install (`npm ci --omit=optional`) it is
@@ -47,7 +40,7 @@ export async function extractText(buffer, { mimetype = '', fileName = '', chatUp
  * reason to take the whole process down: reading a PDF is one feature, so the
  * failure is reported as a sentence the owner can act on.
  */
-async function pdfToText(buffer, bounded) {
+async function pdfToText(buffer) {
   let mod;
   try {
     mod = await import('pdf-parse');
@@ -65,9 +58,11 @@ async function pdfToText(buffer, bounded) {
   if (mod?.PDFParse) {
     const parser = new mod.PDFParse({ data: new Uint8Array(buffer) });
     try {
-      if (bounded && (await parser.getInfo()).total > CHAT_PDF_PAGES) throw new DocumentLimit('page_limit');
-      const result = await parser.getText(bounded ? { first: CHAT_PDF_PAGES } : {});
-      return result?.text || '';
+      const { total } = await parser.getInfo();
+      if (!Number.isSafeInteger(total) || total < 1) throw new DocumentLimit('page_count_unavailable');
+      if (total > DOCUMENT_PAGES) throw new DocumentLimit('page_limit');
+      const result = await parser.getText({ first: DOCUMENT_PAGES });
+      return checkTextPages(result?.text || '');
     } finally {
       try {
         await parser.destroy?.();
@@ -77,17 +72,7 @@ async function pdfToText(buffer, bounded) {
     }
   }
 
-  if (bounded) throw new DocumentLimit('page_count_unavailable');
-  const fn = mod?.default || mod;
-  if (typeof fn === 'function') {
-    const data = await fn(buffer);
-    return data?.text || '';
-  }
-
-  // Last resort for very old installs
-  const legacy = await import('pdf-parse/lib/pdf-parse.js');
-  const parsed = await (legacy.default || legacy)(buffer);
-  return parsed?.text || '';
+  throw new DocumentLimit('page_count_unavailable');
 }
 
 /** Split a long document into overlapping, sentence-aligned chunks. */
@@ -160,12 +145,7 @@ function cleanText(text = '') {
     .replace(/[ \t]{2,}/g, ' ')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
-  if (!clean) return null;
-  // A 70 KB brief is normal, and cutting it before it is read was how the
-  // answers came out based on page one only. The cap is generous now; the
-  // chunks are what keep the model's input small.
-  const cap = Math.max(Number(config.limits.maxDocChars) || 12000, 60000);
-  return clean.slice(0, cap);
+  return clean || null;
 }
 
 const DOC_SYSTEM =
@@ -174,7 +154,7 @@ const DOC_SYSTEM =
 /**
  * Short, client-appropriate summary of an arbitrary document.
  *
- * Big files (70 KB+ briefs are normal) are read in chunks and the notes are
+ * In-scope files within the budget can still need several chunks. Notes are
  * merged, so the answer is based on the whole document instead of its first
  * page — and every line is checked back against the text before it is shown.
  */

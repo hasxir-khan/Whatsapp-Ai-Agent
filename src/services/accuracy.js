@@ -126,7 +126,7 @@ export function accuracyReport({ days = 7, now = new Date(), weeks = 4, from = n
     }),
     metric('doubleRepliesBlocked', 'Second replies blocked before sending', dupBlocked.length + superseded.length, {
       source: 'events.duplicate_reply_blocked + reply_superseded',
-      note: 'blocked means the customer got one reply, not two',
+      note: 'Suppressed extra messages and superseded drafts; not customer delivery receipts.',
     }),
     metric('handoffs', 'Hand-offs to you', handoffs.length, {
       source: 'events.handoff · urgent_handoff · closer_handoff · complaint_handoff · closer_discount_handoff',
@@ -194,7 +194,7 @@ export function accuracyReport({ days = 7, now = new Date(), weeks = 4, from = n
   const weekRows = !trend
     ? []
     : all(
-        "SELECT type, created_at FROM events WHERE created_at >= ? AND created_at < ? AND type IN ('reply_sent','handoff','urgent_handoff','closer_handoff','complaint_handoff','closer_discount_handoff','duplicate_reply_blocked','reply_guard_rejected') ORDER BY id",
+        "SELECT type, created_at FROM events WHERE created_at >= ? AND created_at < ? AND type IN ('reply_sent','handoff','urgent_handoff','closer_handoff','complaint_handoff','closer_discount_handoff','duplicate_reply_blocked','reply_superseded','reply_guard_rejected') ORDER BY id",
         [trendFrom, to]
       );
   const weekly = new Map();
@@ -213,7 +213,7 @@ export function accuracyReport({ days = 7, now = new Date(), weeks = 4, from = n
     };
     if (row.type === 'reply_sent') entry.replies += 1;
     if (row.type.endsWith('handoff')) entry.handoffs += 1;
-    if (row.type === 'duplicate_reply_blocked') entry.doubleRepliesBlocked += 1;
+    if (row.type === 'duplicate_reply_blocked' || row.type === 'reply_superseded') entry.doubleRepliesBlocked += 1;
     if (row.type === 'reply_guard_rejected') entry.guardRejections += 1;
     weekly.set(key, entry);
   }
@@ -273,7 +273,7 @@ export function accuracyText(report) {
   if (report.weekly.length) {
     lines.push('', '*Weekly*');
     for (const w of report.weekly) {
-      lines.push(`• ${w.week}: ${w.replies} channel replies · guard ${w.guardRejections} · double ${w.doubleRepliesBlocked} · hand-off ${w.handoffs}`);
+      lines.push(`• ${w.week}: ${w.replies} channel replies · guard ${w.guardRejections} · double blocked ${w.doubleRepliesBlocked} · hand-off ${w.handoffs}`);
     }
   }
 
@@ -331,7 +331,7 @@ export function accuracySection(report) {
   }
   ${
     weekly
-      ? `<table style="margin-top:8px"><thead><tr><th>week</th><th>channel replies (batches only)</th><th>guard</th><th>double</th><th>hand-off</th></tr></thead><tbody>${weekly}</tbody></table>`
+      ? `<table style="margin-top:8px"><thead><tr><th>week</th><th>channel replies (batches only)</th><th>guard</th><th>double (blocked)</th><th>hand-off</th></tr></thead><tbody>${weekly}</tbody></table>`
       : ''
   }
 </section>`;

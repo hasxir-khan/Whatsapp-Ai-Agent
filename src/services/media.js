@@ -1,3 +1,4 @@
+import { DOCUMENT_BYTES } from '../config/documentBudget.js';
 // src/services/media.js
 // Everything about turning a raw Baileys message into something usable:
 // chats we must ignore, media type detection, safe downloads with size caps,
@@ -172,6 +173,7 @@ export class MediaTooBigError extends Error {}
 // Callers can tighten these bounds, never remove the transport's own limit.
 export function mediaByteLimit(kind, requested) {
   let limit = 25 * 1024 * 1024;
+  if (kind === 'document') limit = DOCUMENT_BYTES;
   if (kind === 'video') limit = config.vision.maxVideoBytes;
   if (kind === 'image' || kind === 'sticker') limit = config.vision.maxImageBytes;
   const cap = Math.min(64 * 1024 * 1024, limit, requested ?? Infinity);

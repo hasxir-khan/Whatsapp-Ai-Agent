@@ -30,6 +30,8 @@ import { detectLanguage } from '../src/services/language.js';
 import { analyzeImage, visionEnabled } from '../src/services/vision.js';
 import { understandVideo, videoCapabilities } from '../src/services/video.js';
 import { transcribe, sttEnabled } from '../src/services/transcription.js';
+import { mediaInScope, documentInScope, mediaRedirect } from '../src/core/scope.js';
+import { readDocumentFile, DocumentLimit } from '../src/services/documentLimits.js';
 import { extractText, summarizeDocument, extractProjectBrief } from '../src/services/documents.js';
 import { ttsEnabled } from '../src/services/tts.js';
 import { llmStatus } from '../src/core/llm.js';
@@ -132,19 +134,16 @@ async function respond(parts, humanText) {
     dossier,
     intakeState: intake.state,
     features: contextFlags(),
-    extraNote: quote ? 'A quote card is sent separately; only write a short lead-in.' : '',
+    extraNote: quote ? 'The quote will be the reply. Do not invent other terms.' : '',
   });
 
   memory.saveUserTurn(NUMBER, humanText, 'text', { lang: langInfo.code, mood });
-  memory.saveAssistantTurn(NUMBER, reply.text || '', 'text');
+  const display = quote ? formatQuote(quote, intake.state.fields) : reply.text || '';
+  memory.saveAssistantTurn(NUMBER, display, 'text');
 
-  console.log(`\n${cyan('bot ›')} ${reply.text}\n`);
+  console.log(`\n${cyan('bot ›')} ${display}\n`);
 
   if (quote) {
-    console.log(yellow('─── quote card (sent as a second message) ───'));
-    console.log(formatQuote(quote, intake.state.fields));
-    console.log(yellow('─────────────────────────────────────────────\n'));
-
     const { markQuoted } = await import('../src/core/projectIntake.js');
     markQuoted(intake.state, quote);
     const contact = getContact(NUMBER) || {};
@@ -192,7 +191,7 @@ async function handleImage(file) {
     caption: '',
     context: memory.getDossier(NUMBER).summary || '',
   });
-  if (!vision) return console.log(dim('vision failed'));
+  if (!vision || !mediaInScope(vision.description)) return console.log(mediaRedirect());
   console.log(dim(`\n[image understood via ${vision.provider}]\n${vision.description}\n`));
   await respond([`[Image] ${vision.description}`], vision.description);
 }
@@ -223,14 +222,14 @@ async function handleVideo(file) {
 
 async function handleDocument(file) {
   if (!fs.existsSync(file)) return console.log(dim('file not found'));
-  const buffer = fs.readFileSync(file);
-  const ext = path.extname(file).slice(1).toLowerCase();
-  const mimetype =
-    ext === 'pdf' ? 'application/pdf'
-      : ext === 'docx' ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
-        : 'text/plain';
-  const text = await extractText(buffer, { mimetype, fileName: path.basename(file) });
-  if (!text) return console.log(dim('could not read that file'));
+  let text;
+  try {
+    text = await extractText(await readDocumentFile(file), {fileName: path.basename(file)});
+  } catch (err) {
+    if (!(err instanceof DocumentLimit)) throw err;
+    return console.log(mediaRedirect());
+  }
+  if (!documentInScope(text)) return console.log(mediaRedirect());
   const extracted = await extractProjectBrief(text, { context: JSON.stringify(getState(NUMBER).fields) });
   if (extracted) {
     mergeExternalFields(NUMBER, extracted);

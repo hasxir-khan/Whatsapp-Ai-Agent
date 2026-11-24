@@ -1,11 +1,13 @@
 // src/core/humanizer.js
-// Makes the typing feel human: realistic "typing…" pauses, answers split into
-// 2–3 WhatsApp bubbles instead of one wall of text, read receipts, and an
+// Paces a single WhatsApp payload with a typing indicator, read receipts and an
 // optional quiet-hours window so it never replies like a machine at 3 a.m.
 
 import { config } from '../config/env.js';
 import { sendReliable } from '../services/outbox.js';
-import { replyTiming, planReplyDelay, createTypingSession, typingCapabilities, readDelayMs, scaled, holdingLine } from './timing.js';
+import { replyTiming, planReplyDelay, createTypingSession, typingCapabilities, readDelayMs } from './timing.js';
+import { accepted } from '../services/traffic.js';
+import { blockExtra } from '../services/replyDelivery.js';
+import { needsTextNotice } from '../services/firstReplyDisclosure.js';
 import * as timeline from '../services/timeline.js';
 import * as providerTrace from '../services/providerTrace.js';
 import { isNumberHeavy, uniqueSentences } from './brevity.js';
@@ -40,56 +42,10 @@ export function polish(text = '') {
   return uniqueSentences(out);
 }
 
-/**
- * Split a reply into WhatsApp-sized bubbles.
- * People send 1 line, then 2 lines, then a list — not a 900 character block.
- */
-export function splitIntoBubbles(text, maxBubbles = config.bot.maxBubbles) {
-  const clean = polish(text);
-  if (!clean) return [];
-  if (clean.length <= 320) return [clean];
-
-  const paragraphs = clean.split(/\n{2,}/).map((p) => p.trim()).filter(Boolean);
-  const chunks = [];
-
-  for (const para of paragraphs) {
-    if (para.length <= 320) {
-      chunks.push(para);
-      continue;
-    }
-    // Long paragraph → sentence packing
-    const sentences = para.match(/[^.!?…\n]+[.!?…]+["')\]]*|\S[^.!?…\n]*$/g) || [para];
-    let buf = '';
-    for (const sentence of sentences) {
-      const s = sentence.trim();
-      if (!s) continue;
-      if ((buf + ' ' + s).trim().length > 320 && buf) {
-        chunks.push(buf.trim());
-        buf = s;
-      } else {
-        buf = (buf + ' ' + s).trim();
-      }
-    }
-    if (buf) chunks.push(buf.trim());
-  }
-
-  // Merge tiny tail chunks so we don't send five one-word bubbles
-  const merged = [];
-  for (const chunk of chunks) {
-    const last = merged[merged.length - 1];
-    if (last && (last.length < 45 || chunk.length < 30) && last.length + chunk.length < 380) {
-      merged[merged.length - 1] = `${last}\n${chunk}`;
-    } else {
-      merged.push(chunk);
-    }
-  }
-
-  if (merged.length <= maxBubbles) return merged;
-
-  // Too many bubbles → keep the first (maxBubbles-1) and merge the rest
-  const head = merged.slice(0, maxBubbles - 1);
-  const tail = merged.slice(maxBubbles - 1).join('\n\n');
-  return [...head, tail];
+/** Compatibility shape for callers that consume a list; never split an answer. */
+export function splitIntoBubbles(text) {
+  const body = polish(text);
+  return body ? [body] : [];
 }
 
 /** How long a human would take to read + type this. */
@@ -161,17 +117,17 @@ export async function markRead(sock, keys = []) {
  *
  * @returns {{at:number, done:Promise<void>, cancel:()=>void}}
  */
-export function scheduleRead(sock, keys = [], { chat = null } = {}) {
+export function scheduleRead(sock, keys = [], { chat = null, shouldRead = () => true } = {}) {
   const timing = replyTiming();
   if (timing.enabled === false) {
-    return { at: 0, done: markRead(sock, keys), cancel: () => {} };
+    return { at: 0, done: shouldRead() ? markRead(sock, keys) : Promise.resolve(), cancel: () => {} };
   }
   const at = readDelayMs(timing);
   let timer = null;
   let cancelled = false;
   const done = new Promise((resolve) => {
     timer = setTimeout(async () => {
-      if (cancelled) return resolve();
+      if (cancelled || !shouldRead()) return resolve();
       timeline.mark(chat, 'read');
       await markRead(sock, keys);
       resolve();
@@ -189,128 +145,45 @@ export function scheduleRead(sock, keys = [], { chat = null } = {}) {
   };
 }
 
-/**
- * Send a reply like a person would.
- *
- * With `replyTiming` on (the default) the wait is planned from the *target
- * window* — see timing.js — and an indicator that is already running (the one
- * the batch opened while the model worked) is reused instead of a second
- * `composing` that would look like a restart. With it off, this is the old
- * behaviour, byte for byte.
- *
- * @param {{incomingText?:string, voice?:object|null, session?:object, receivedAt?:number, chat?:string}} opts
- */
-export async function sendHuman(
-  sock,
-  jid,
-  text,
-  { incomingText = '', voice = null, session = null, receivedAt = null, chat = null, lang = 'en', shouldSend = null, companionText = false, holdingManaged = false } = {}
-) {
-  const bubbles = companionText ? [uniqueSentences(text).trim()].filter(Boolean) : splitIntoBubbles(text);
-  if (!bubbles.length) return [];
-
-  const timing = replyTiming();
-  if (timing.enabled === false) return legacySendHuman(sock, jid, text, { incomingText, voice, companionText, shouldSend });
-
-  const key = chat || String(jid || '').split('@')[0];
-  const ownSession = session || createTypingSession(sock, jid, { voice: !!voice, timing });
-  const sent = [];
-  const readyAt = Date.now();
-  // The reply exists: whatever happens next, `.debug last` should know when the
-  // text was ready and which model produced it.
-  markProviderDone(key, chat || key);
-
-  try {
-    // A reply that took longer than 30 s has already cost the customer a wait;
-    // one short line says "still here" without pretending nothing happened.
-    if (!holdingManaged && receivedAt && readyAt - receivedAt > timing.holdingAfterMs && !voice) {
-      await ownSession.stop({ paused: true });
-      await sendTyping(sock, jid, holdingLine(lang), { delay: scaled(400, timing) });
-      timeline.markHold(key);
-    }
-
-    const plan = planReplyDelay({
-      text: bubbles.join('\n'),
-      voice: !!voice,
-      receivedAt: receivedAt || ownSession.startedAt,
-      readyAt: Date.now(),
-      timing,
-    });
-
-    if (plan.waitMs > 0) await sleep(plan.waitMs);
-    // Last look before the first word: the owner may have taken over while we
-    // were composing, or the call may have been answered after all.
-    if (typeof shouldSend === 'function' && !shouldSend()) {
-      await ownSession.stop({ paused: true });
-      return [];
-    }
-    if (!ownSession.alive) await setPresence(sock, jid, voice ? 'recording' : 'composing');
-
-    // Number-heavy replies (a quote, a price band) are never voice-only: a
-    // price the customer cannot see is a price they will ask for again.
-    const keepTextWithVoice = !!voice?.payload?.audio && (companionText || looksNumberHeavy(text));
-
-    for (let i = 0; i < bubbles.length; i += 1) {
-      const bubble = bubbles[i];
-      if (i > 0) {
-        // A short pause between bubbles, with the indicator back on: two
-        // messages with nothing in between read like a script.
-        await setPresence(sock, jid, 'composing');
-        await sleep(scaled(rand(400, 900), timing));
-      }
-      await ownSession.stop({ paused: true });
-
-      const voiceBubble = !!voice?.payload?.audio && i === bubbles.length - 1 && !keepTextWithVoice;
-      if (voiceBubble) {
-        await setPresence(sock, jid, 'recording');
-        await sleep(scaled(rand(500, 1100), timing));
-        try {
-          const msg = await sendReliable(sock, jid, voice.payload);
-          sent.push(msg);
-        } catch {
-          // Voice note refused (permanent) — fall back to the same text
-          sent.push(await sendReliable(sock, jid, { text: bubble }).catch(() => null));
-        } finally {
-          // "recording…" must not survive the note, whether it was sent or not.
-          ownSession.pause();
-        }
-      } else {
-        const msg = await sendReliable(sock, jid, { text: bubble });
-        sent.push(msg);
-      }
-    }
-
-    // Voice *and* text for a quote: the audio is a courtesy, the text is the
-    // record the customer can scroll back to.
-    if (keepTextWithVoice) {
-      await setPresence(sock, jid, 'recording');
-      await sleep(scaled(rand(500, 1100), timing));
-      try {
-        if (!shouldSend || shouldSend()) sent.push(await sendReliable(sock, jid, voice.payload));
-      } catch {
-        /* the text already went out; the voice note was a courtesy */
-      }
-    }
-
-    timeline.mark(key, 'sent', { bubbles: sent.length });
-    timeline.commit(key);
-    return sent;
-  } catch (err) {
-    // No stuck "typing…": whatever happened, clear it.
-    await ownSession.stop({ paused: true });
-    throw err;
-  } finally {
-    await ownSession.stop({ paused: true });
-  }
+/** Timing changes presence and delay, never the number of customer messages. */
+export function needsReadableReply(jid, text) {
+  return isNumberHeavy(text) || /https?:\/\//i.test(text) || needsTextNotice(jid);
 }
-
-/** A quote, a price band or a table of numbers (see brevity.js). */
-function looksNumberHeavy(text) {
+export async function sendHuman(sock, jid, text, {
+  incomingText = '', voice = null, session = null, receivedAt = null, chat = null,
+  shouldSend, preferText = false, verbatim = false,
+} = {}) {
+  const body = verbatim ? uniqueSentences(text).trim() : polish(text);
+  if (!body) return [];
+  const audio = !preferText && !needsReadableReply(jid, body) && voice?.payload?.audio;
+  const timing = replyTiming();
+  const key = chat || String(jid).split('@')[0];
+  const indicator = session || (timing.enabled && createTypingSession(sock, jid, {voice:!!audio,timing}));
+  const readyAt = Date.now();
   try {
-    return isNumberHeavy(text);
-  } catch {
-    return false;
-  }
+    if (timing.enabled) {
+      markProviderDone(key, key);
+      if (receivedAt && readyAt - receivedAt > timing.holdingAfterMs && !audio) blockExtra('slow_holding');
+      const plan = planReplyDelay({text:body, voice:!!audio, receivedAt:receivedAt || indicator.startedAt, readyAt,timing});
+      if (plan.waitMs > 0) await sleep(plan.waitMs);
+      await indicator.stop({paused:true});
+    } else {
+      await setPresence(sock, jid, audio ? 'recording' : 'composing');
+      await sleep(humanDelay({replyText:body, incomingText, isVoice:!!audio}));
+      await setPresence(sock, jid, 'paused');
+    }
+    if (shouldSend && !shouldSend()) return [];
+    let msg;
+    if (audio) {
+      try { msg = await sendReliable(sock, jid, voice.payload); }
+      catch (err) {
+        if (err.code === 'contact_protected' || err.code === 'customer_reply_uncertain' || (shouldSend && !shouldSend())) return [];
+        msg = await sendReliable(sock, jid, {text:body}); // replace a refused note, never accompany it
+      }
+    } else msg = await sendReliable(sock, jid, {text:body});
+    if (timing.enabled && accepted(msg)) { timeline.mark(key, 'sent', {bubbles:1}); timeline.commit(key); }
+    return [msg];
+  } finally { if (indicator) await indicator.stop({paused:true}); }
 }
 
 /** Note the moment the text existed, plus who wrote it. */
@@ -330,49 +203,6 @@ function markProviderDone(key, chat) {
   }
 }
 
-/** The pre-timing behaviour, kept for `REPLY_TIMING=false`. */
-async function legacySendHuman(sock, jid, text, { incomingText = '', voice = null, companionText = false, shouldSend = null } = {}) {
-  const bubbles = companionText ? [uniqueSentences(text).trim()].filter(Boolean) : splitIntoBubbles(text);
-  if (!bubbles.length) return [];
-
-  const sent = [];
-  const keepTextWithVoice = !!voice?.payload?.audio && (companionText || looksNumberHeavy(text));
-  for (let i = 0; i < bubbles.length; i++) {
-    const bubble = bubbles[i];
-    await setPresence(sock, jid, 'composing');
-    const delay = humanDelay({
-      replyText: bubble,
-      incomingText: i === 0 ? incomingText : '',
-      isVoice: !!voice,
-    });
-    await sleep(delay);
-    if (companionText && shouldSend && !shouldSend()) { await setPresence(sock, jid, 'paused'); return sent; }
-
-    if (!keepTextWithVoice && voice?.payload?.audio && i === bubbles.length - 1) {
-      await setPresence(sock, jid, 'recording');
-      await sleep(rand(900, 1800));
-      try {
-        const msg = await sendReliable(sock, jid, voice.payload);
-        sent.push(msg);
-      } catch {
-        await sendReliable(sock, jid, { text: bubble }).catch(() => {});
-      }
-    } else {
-      await setPresence(sock, jid, 'paused');
-      const msg = await sendReliable(sock, jid, { text: bubble });
-      sent.push(msg);
-    }
-
-    if (i < bubbles.length - 1) await sleep(rand(600, 1500));
-  }
-
-  if (keepTextWithVoice && (!shouldSend || shouldSend())) {
-    try { sent.push(await sendReliable(sock, jid, voice.payload)); } catch { /* text already delivered */ }
-  }
-  await setPresence(sock, jid, 'paused');
-  return sent;
-}
-
 /** Plain send with a typing indicator — used for owner notifications. */
 export async function sendTyping(sock, jid, text, { delay = 600 } = {}) {
   let session = null;
@@ -389,11 +219,7 @@ export async function sendTyping(sock, jid, text, { delay = 600 } = {}) {
     }
     return await sendReliable(sock, jid, { text });
   } catch {
-    try {
-      return await sendReliable(sock, jid, { text });
-    } catch {
-      return null;
-    }
+    return null; // sendReliable already made the send/queue decision; do not retry here
   } finally {
     if (session) await session.stop({ paused: true });
   }

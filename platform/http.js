@@ -1,3 +1,4 @@
+import { DOCUMENT_BYTES } from '../src/config/documentBudget.js';
 // platform/http.js
 // Small HTTP helpers, so no route handler has to remember the boring rules:
 // JSON in with a size limit, JSON out with `no-store`, cookies the way the rest
@@ -102,7 +103,7 @@ export function readJsonBody(req, { limit = JSON_LIMIT, timeoutMs = 10000 } = {}
 }
 
 /** Raw bytes, for an uploaded document. Same size ceiling as the admin panel. */
-export function readRawBody(req, { limit = 5 * 1024 * 1024, timeoutMs = 30000 } = {}) {
+export function readRawBody(req, { limit = DOCUMENT_BYTES, timeoutMs = 30000 } = {}) {
   return new Promise((resolve) => {
     const chunks = [];
     let size = 0;

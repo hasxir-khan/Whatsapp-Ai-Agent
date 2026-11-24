@@ -1,6 +1,8 @@
+import { wireTransport, withReplyTurn, blockExtra, turnClaimed } from '../services/replyDelivery.js';
+import { contactNumber, responseDenial, rosterDenial, recordManual, respondPolicy } from '../services/respond.js';
 import { queueTtsNotice } from '../services/ephemeralMedia.js';
 import { staff, testActive, testCommand } from '../services/customerTest.js';
-import { traffic, ownEcho, asTestCustomer, seenSendId, noteSent } from '../services/traffic.js';
+import { traffic, ownEcho, asTestCustomer, knownWireId, seenSendId, noteSent } from '../services/traffic.js';
 // src/handlers/messageHandler.js
 // The router. One incoming WhatsApp message enters here; everything the
 // assistant can do (listen, see, read, remember, quote, speak) is stitched
@@ -53,7 +55,7 @@ import { buildQuote, formatQuote } from '../core/pricing.js';
 import { firstNoticeLanguage, bindVoiceNotice } from '../services/firstReplyDisclosure.js';
 import { createReplyChannel, beginBatch, batchIdOf } from '../core/replyChannel.js';
 import { guardReply, safeLine, rememberClaims, voiceOf, unsupportedPromise, askOwnerLine } from '../core/replyGuard.js';
-import { scopeGuard, mediaInScope, mediaRedirect } from '../core/scope.js';
+import { scopeGuard, mediaInScope, documentInScope, mediaRedirect } from '../core/scope.js';
 import { controlEnabled, conversationSettings } from '../services/conversation.js';
 import { decide, recordDecision } from '../services/decision.js';
 import * as briefs from '../services/brief.js';
@@ -61,7 +63,7 @@ import { collectorTurn, conflictTurn } from '../services/collector.js';
 import { asksPrice, asksPriceQuestion, hasPublishedPrices, noGuessLine, ownerTaskText, unansweredPolicy } from '../services/noGuess.js';
 import { replyLanguage } from '../services/languageStick.js';
 import * as memory from '../services/memory.js';
-import { sendHuman, sendTyping, sendReaction, markRead, scheduleRead, isQuietNow, quietEndsAt } from '../core/humanizer.js';
+import { needsReadableReply, sendHuman, sendTyping, sendReaction, markRead, scheduleRead, isQuietNow, quietEndsAt } from '../core/humanizer.js';
 import {
   asksIfBot,
   honestBotAnswer,
@@ -79,7 +81,8 @@ import { visionEnabled, analyzeImage } from '../services/vision.js';
 import { understandVideo, videoCapabilities } from '../services/video.js';
 import { ttsReason } from '../services/ttsFailure.js';
 import { ttsEnabled, buildVoiceNote, shouldSpeak, speechTextFor } from '../services/tts.js';
-import { CHAT_DOC_BYTES, DocumentLimit, extractText, summarizeDocument, extractProjectBrief, looksLikeBrief, understoodReply } from '../services/documents.js';
+import { DOCUMENT_BYTES, DocumentLimit } from '../services/documentLimits.js';
+import { extractText, summarizeDocument, extractProjectBrief, looksLikeBrief, understoodReply } from '../services/documents.js';
 import { scheduleFollowUp, cancelFor } from '../services/followUps.js';
 import { analyze as spamAnalyze, applyAction, WARN_MESSAGE } from '../services/spamGuard.js';
 import { rememberMessage } from '../services/deletedMessages.js';
@@ -103,8 +106,8 @@ function track(set, id) {
 
 export { noteSent };
 
-const isPaused = (contact) =>
-  !!(contact?.bot_paused_until && new Date(contact.bot_paused_until) > new Date());
+const isPaused = (contact, now = new Date()) =>
+  !!(contact?.bot_paused_until && new Date(contact.bot_paused_until) > now);
 
 // ════════════════════════════════════════════════════════════
 // The clock
@@ -137,10 +140,18 @@ export async function handleIncoming(transport, rawIncoming, { now = null } = {}
     // like the Baileys transport would have done it.
     const incoming = rawIncoming?.key ? normalizeBaileys(rawIncoming) : normalizeIncoming(rawIncoming || {});
     if (!incoming.chat || !incoming.number) return;
+    if (!rawIncoming?.timestamp && !rawIncoming?.messageTimestamp) incoming.timestamp = clock().toISOString();
+    incoming.number = contactNumber(incoming.chat, incoming.number);
+    if (!incoming.number) return; // unresolved LID: do not guess whose personal conversation this is
     const staffChat = staff(incoming.number) && (!incoming.fromMe || incoming.number === config.owner.number);
     const testing = staffChat && testActive(incoming.number, clock());
     const command = staffChat && incoming.kind === 'text' && /^\.testmode(?:\s|$)/i.test(incoming.text.trim());
-    const run = () => dispatchIncoming(transport, incoming, clock, testing, command);
+    const customer = (testing && !command) || (!incoming.fromMe && !staff(incoming.number));
+    const dispatch = () => dispatchIncoming(transport, incoming, clock, testing, command);
+    const run = customer
+      ? () =>
+          withReplyTurn({ number: incoming.number, jid: incoming.chat, ids: [incoming.id], clock }, dispatch)
+      : dispatch;
     return await (testing && !command ? asTestCustomer(incoming.number, run) : run());
   } catch (err) {
     console.error('❌ handleIncoming:', err.message);
@@ -170,9 +181,23 @@ async function dispatchIncoming(transport, incoming, clock, testing, command) {
     const privateInput = protectedTurn(incoming) || ['audio','voice'].includes(incoming.kind);
     const info = privateInput ? { ...incoming, text: '', caption: '' } : incoming;
     const number = incoming.number;
-    if (ownEcho(jid, msgId) || (incoming.fromMe && seenSendId(msgId))) return;
+    if (
+      ownEcho(jid, msgId) ||
+      (incoming.fromMe &&
+        (seenSendId(msgId) ||
+          knownWireId(number, msgId) ||
+          db.get('SELECT 1 FROM outbound_messages WHERE id=? AND chat=?', [msgId, jid])))
+    )
+      return;
     const customer = (testing && !command) || (!incoming.fromMe && !staff(number));
-    if (customer && db.isForgotten(number)) return; // before remembering or attributing this contact again
+    if (customer && (responseDenial(number, clock()) || turnClaimed())) return;
+    if (!incoming.fromMe && !customer && number !== config.owner.number && responseDenial(number, clock()))
+      return;
+    // A real manual turn must start the silence window even if the worker's
+    // billing lease is paused. Operator commands still follow the lease.
+    if (!testing && incoming.fromMe && number !== config.owner.number && !isCommand(info.text)) {
+      return handleOwnerSide(transport, { jid, number, info, incoming, clock });
+    }
 
     if (customer) traffic('traffic_in', number, info.kind);
     const lease = workerAccess(clock());
@@ -184,6 +209,7 @@ async function dispatchIncoming(transport, incoming, clock, testing, command) {
         return;
       }
     }
+    transport = wireTransport(transport);
     // ── the owner's own messages ───────────────────────────
     if (command) {
       const reply = testCommand(number, info.text.trim(), clock());
@@ -197,7 +223,7 @@ async function dispatchIncoming(transport, incoming, clock, testing, command) {
 
     if (!testing && number === config.owner.number) {
       // Message to yourself from another device
-      if (isCommand(info.text)) return await runCommand(transport, jid, info.text, number);
+      if (isCommand(info.text)) return await runCommand(transport, config.owner.jid, info.text, number);
       return;
     }
 
@@ -225,7 +251,7 @@ async function dispatchIncoming(transport, incoming, clock, testing, command) {
 
     // ── bookkeeping ────────────────────────────────────────
     // Only transports that can report a deletion are worth remembering.
-    if (!privateInput && transport.can?.('deletedMessages') !== false && incoming.raw) rememberMessage(incoming.raw);
+    if (!privateInput && transport.can?.('deletedMessages') !== false && incoming.raw) rememberMessage(incoming.raw, number);
 
     const existing = db.getContact(number);
     const friend = isFriend(number);
@@ -300,7 +326,7 @@ async function dispatchIncoming(transport, incoming, clock, testing, command) {
       noteSent([]);
       await notifyOwner(
         transport,
-        `🔐 +${number} asked to have their data deleted.\nWhen you are sure, type: .forget ${number} ${number}`
+        `🔐 +${number} asked to have their data deleted.\nWhen you are sure, type: .forget ${number}`
       );
       return;
     }
@@ -376,7 +402,7 @@ async function dispatchIncoming(transport, incoming, clock, testing, command) {
       }
     }
 
-    if (isPaused(contact)) {
+    if (isPaused(contact, clock())) {
       // The owner is handling this chat. Stay out of it, but keep listening so
       // the memory is complete when the bot takes over again.
       db.logEvent('skipped_handoff', number, contact.bot_paused_until);
@@ -405,7 +431,7 @@ async function dispatchIncoming(transport, incoming, clock, testing, command) {
 
     // Read receipt after a beat (1–3 s), not on arrival: the customer sees a
     // person pick the phone up, not a webhook firing.
-    const receipt = scheduleRead(transport, [{ id: incoming.id }], { chat: number });
+    const receipt = scheduleRead(transport, [{ id: incoming.id }], { chat: number, shouldRead: () => !responseDenial(number, clock()) });
     if (receipt?.done?.catch) receipt.done.catch(() => {});
 
     // ── quiet hours: hold the reply for the morning ────────
@@ -415,6 +441,7 @@ async function dispatchIncoming(transport, incoming, clock, testing, command) {
         {
           jid,
           reason: 'quiet_hours',
+          id: incoming.id,
           ...(privateInput ? { mediaDeferred: true } : {}),
           text: info.text || '',
           kind: info.kind,
@@ -452,9 +479,12 @@ async function handleOwnerSide(sock, { jid, number, info, incoming, clock = real
 
   if (isCommand(text)) {
     const cmd = text.slice(1).split(/\s+/)[0].toLowerCase();
+    const replyTo = isSelfChat || responseDenial(number, clock()) ? config.owner.jid : jid;
 
     if (!isSelfChat && !SAFE_IN_CLIENT_CHAT.has(cmd)) {
-      await sendTyping(sock, jid, 'Use "Message yourself" for full bot commands (.help).', { delay: 300 });
+      await sendTyping(sock, config.owner.jid, 'Use "Message yourself" for full bot commands (.help).', {
+        delay: 300,
+      });
       return;
     }
 
@@ -471,9 +501,9 @@ async function handleOwnerSide(sock, { jid, number, info, incoming, clock = real
 
     // Shorthand: `.pause` inside a chat applies to that chat
     if (!isSelfChat && TARGET_COMMANDS.has(cmd) && !/\+?\d{8,}/.test(text)) {
-      return runCommand(sock, jid, `${text} ${number}`, undefined, clock);
+      return runCommand(sock, replyTo, `${text} ${number}`, undefined, clock);
     }
-    return runCommand(sock, jid, text, undefined, clock);
+    return runCommand(sock, replyTo, text, undefined, clock);
   }
 
   if (isSelfChat) {
@@ -482,16 +512,19 @@ async function handleOwnerSide(sock, { jid, number, info, incoming, clock = real
     return answerOwnerQuestion(sock, jid, text);
   }
 
-  if (isTeam(number)) return; // an owner writing to a teammate is not a customer hand-off
-
   // Owner replied manually to a client → step back for a while
   if (!['text','image','audio','voice','document','video','sticker','location','contact'].includes(info.kind)) return;
-  const minutes = config.behavior.handoffMinutes;
-  const until = new Date(clock().getTime() + minutes * 60000).toISOString();
+  if (db.isForgotten(number)) return;
+  const at = new Date(Math.min(+clock(), Date.parse(incoming.timestamp) || +clock()));
+  if (+clock() - at >= respondPolicy().ownerSilenceHours * 3600000) return;
+  recordManual(number, jid, at);
+  if (isTeam(number) || rosterDenial(number)) return; // no personal conversation content in memory or owner-learning
+  const minutes = Math.min(config.behavior.handoffMinutes, respondPolicy().ownerSilenceHours * 60);
+  const until = new Date(at.getTime() + minutes * 60000).toISOString();
   const alreadyPaused = Date.parse(db.getContact(number)?.bot_paused_until) > clock().getTime();
   traffic('traffic_owner', number, info.kind);
-  db.setContactPaused(number, until);
-  memory.saveOwnerTurn(number, text);
+  if (!alreadyPaused || until > db.getContact(number).bot_paused_until) db.setContactPaused(number, until);
+  memory.saveOwnerTurn(number, text, at);
   if (!alreadyPaused) db.logEvent('handoff', number, { minutes, reason: 'manual_owner_reply' });
   memory.summarizeIfNeeded(number).catch(() => {});
 
@@ -640,7 +673,10 @@ function enqueue(sock, jid, number, item, clock = realClock) {
   entry.timer = setTimeout(() => {
     buffers.delete(key);
     const items = entry.items;
-    const task = processBatch(sock, entry.jid, number, items, entry.clock || realClock)
+    const task = withReplyTurn(
+      { number, jid: entry.jid, ids: items.map((i) => i.incoming.id), clock: entry.clock },
+      () => processBatch(sock, entry.jid, number, items, entry.clock || realClock)
+    )
       .catch((err) => {
         console.error('Batch error:', err.message);
         db.logEvent('batch_error', number, err.message);
@@ -676,6 +712,7 @@ export async function flushDuePending(sock) {
   const due = db.duePending(new Date().toISOString());
   for (const row of due) {
     db.clearPending(row.number);
+    if (responseDenial(row.number) || isPaused(db.getContact(row.number))) continue;
     db.logEvent('pending_flushed', row.number, row.reason || 'due');
 
     const payload = row.payload || {};
@@ -685,13 +722,13 @@ export async function flushDuePending(sock) {
     const jid = payload.jid || `${row.number}@s.whatsapp.net`;
     try {
       if (payload.mediaDeferred) {
-        await resumeDeferredMedia({ sock, jid, number: row.number, contact: db.getContact(row.number), noteSent });
+        await withReplyTurn({number:row.number, jid, ids:[payload.id]}, () =>
+          resumeDeferredMedia({ sock: wireTransport(sock), jid, number: row.number, contact: db.getContact(row.number), noteSent }));
         continue;
       }
-      await sendTyping(sock, jid, 'Morning! Sorry for the late reply — saw this after hours.', { delay: 700 });
-      enqueue(sock, jid, row.number, {
+      enqueue(wireTransport(sock), jid, row.number, {
         incoming: normalizeIncoming({
-          chat: jid,
+          id: payload.id, chat: jid,
           number: row.number,
           kind: 'text',
           text,
@@ -726,6 +763,7 @@ function alternateJidFor(number, jid) {
 // The batch pipeline
 // ════════════════════════════════════════════════════════════
 async function processBatch(sock, jid, number, items, clock = realClock) {
+  if (responseDenial(number, clock())) return;
   // The indicator is owned here, so it is cleared on every exit path: a reply,
   // a guard refusal, an error, a handoff. Nothing can leave "typing…" behind.
   const receivedAt = items[0]?.receivedAt || timeline.received(number).receivedAt || Date.now();
@@ -790,7 +828,7 @@ async function maybeSendBrief(sock, number) {
 async function runBatch(sock, jid, number, items, ctx) {
   const contact = db.getContact(number);
   if (!contact || contact.is_blocked) return;
-  if (isPaused(contact) || db.getSetting('bot_enabled', true) !== true) return;
+  if (isPaused(contact, ctx.clock()) || db.getSetting('bot_enabled', true) !== true) return;
 
   // The client replied → stop any scheduled nudge, and drop any draft the
   // growth agent was waiting to send. Silence means silence.
@@ -810,6 +848,7 @@ async function runBatch(sock, jid, number, items, ctx) {
   // pipelines racing) stops here rather than sending a second message.
   const batchId = batchIdOf(items);
   if (beginBatch(number, batchId).skip) {
+    blockExtra('batch_replay', number);
     db.logEvent('batch_skipped_duplicate', number, { batch: batchId });
     return;
   }
@@ -820,7 +859,7 @@ async function runBatch(sock, jid, number, items, ctx) {
   const receivedAt = ctx.receivedAt;
 
   // Every send from this batch is stamped with when the batch arrived and the
-  // chat's language, so the send path can plan the wait and the holding line.
+  // chat's language, so the send path can plan the wait without a second message.
   const pacedSend = (transport, to, text, opts = {}) =>
     sendHuman(transport, to, text, {
       chat: number,
@@ -847,6 +886,7 @@ async function runBatch(sock, jid, number, items, ctx) {
   const problems = [];
 
   for (const { incoming } of items.slice(0, 5)) {
+    if (responseDenial(number, ctx.clock())) return;
     try {
       const part = await interpretItem({ transport: sock, incoming, number });
       if (part) parts.push(part);
@@ -857,6 +897,7 @@ async function runBatch(sock, jid, number, items, ctx) {
     }
   }
 
+  if (responseDenial(number, ctx.clock())) return;
   if (!parts.length) {
     if (problems.length) await handleUnreadable(sock, jid, problems);
     return;
@@ -894,7 +935,7 @@ async function runBatch(sock, jid, number, items, ctx) {
     // Legacy intake/booking/tools remain available. Guard deterministic shortcuts
     // as well as model output; never keep mismatched audio with replacement text.
     const say = channel.say;
-    channel.say = async (text, opts) => matchesVoiceLanguage(text, policy) ? say(text, { ...opts, holdingManaged: true })
+    channel.say = async (text, opts) => matchesVoiceLanguage(text, policy) ? say(text, opts)
       : say(await mediaLine('retryDraft', policy), { delay: 200 });
   }
   const modelText = renderForModel(parts);
@@ -1147,13 +1188,14 @@ async function runBatch(sock, jid, number, items, ctx) {
           number,
           text: picture ? picture.text : humanText,
           kind: picture ? (picture.kind === 'document' ? 'document' : 'image') : 'text',
-          mimetype: picture?.mimetype || 'image/jpeg',
+          mimetype: picture?.attachment?.mimetype || picture?.mimetype || 'image/jpeg',
           transport: sock,
           now: ctx.clock(),
           lang: langInfo.code,
           // The customer's own file, fetched once, so the proof we keep is the
           // proof they sent. A failed download still leaves the reading.
-          download: picture ? () => sock.getMedia(items[0]?.incoming) : null,
+          buffer: picture?.attachment?.buffer,
+          download: picture?.readMedia,
         });
         if (proof.handled) {
           memory.saveUserTurn(number, humanText || '[photo]', picture ? 'image' : 'text', {
@@ -1245,11 +1287,10 @@ async function runBatch(sock, jid, number, items, ctx) {
       if (out) {
         memory.saveUserTurn(number, humanText, turnKind, { lang: langInfo.code, closer: true });
         memory.saveAssistantTurn(number, out.reply, 'text');
-        noteSent([(await channel.say(out.reply, { delay: 500 }))?.key?.id]);
+        const pdf = !voicePart && out.order && await maybeSendInvoice(sock, jid, {order:out.order, number, caption:out.reply});
+        if (pdf) channel.claim();
+        else noteSent([(await channel.say(out.reply, { delay: 500 }))?.key?.id]);
         db.logEvent('closer_turn', number, { kind: out.kind || (ready ? 'ready' : null), order: out.order?.id || null });
-        // The text quote has already gone out. This is the same quote as a PDF,
-        // and if it fails the customer still has the message above.
-        if (out.order) await maybeSendInvoice(sock, jid, { order: out.order, number });
         return;
       }
     } catch (err) {
@@ -1416,7 +1457,7 @@ async function runBatch(sock, jid, number, items, ctx) {
     // Stored before it is sent, like every other path: the turn is part of the
     // conversation even if the send itself fails.
     memory.saveUserTurn(number, humanText, turnKind, { lang: langInfo.code, mood, quote: true });
-    const sentQuote = await deliverQuote(sock, jid, number, intake, quote, { channel });
+    const sentQuote = await deliverQuote(sock, jid, number, intake, quote, { channel, textOnly: !!voicePart });
     if (sentQuote) {
       memory.saveAssistantTurn(number, sentQuote, 'text');
       db.upsertContact(number, {
@@ -1477,7 +1518,7 @@ async function runBatch(sock, jid, number, items, ctx) {
   if (reasoningModule.reasoningEnabled()) {
     try {
       const R = reasoningModule;
-      const { reasonAboutTurn, planAddendum, reasoningConfig, holdingReply } = R;
+      const { reasonAboutTurn, planAddendum, reasoningConfig } = R;
       const cfgR = reasoningConfig();
       const history = (dossier?.recent || []).map((m) => ({ role: m.role, content: m.content }));
       const pass = reasonAboutTurn({ text: humanText, langInfo, history, now: ctx.clock(), chat: number });
@@ -1716,17 +1757,14 @@ async function runBatch(sock, jid, number, items, ctx) {
   // ── voice reply decision ────────────────────────────────
   const voiceMode = db.getSetting('tts_mode', config.tts.mode);
   const firstMessage = (contact?.message_count || 0) <= 1;
-  let voice = null, shortened = false;
-  if ((!policy || matchesVoiceLanguage(replyText, policy)) && shouldSpeak({ mode: voiceMode, clientSentVoice: !!voicePart, text: humanText, firstMessage })) {
+  let voice = null;
+  if (!needsReadableReply(jid, replyText) && (!policy || matchesVoiceLanguage(replyText, policy)) && shouldSpeak({ mode: voiceMode, clientSentVoice: !!voicePart, text: humanText, firstMessage })) {
     try {
-      // Only the part that fits in ~20 s is spoken; the text is sent either way,
-      // and a quote is never voice-only (see sendHuman).
-      const chunk = speechTextFor(replyText, { langInfo });
-      const spoken = policy ? await mediaSpeechText(chunk, null, policy) : chunk;
-      voice = spoken && await buildVoiceNote(spoken, { langInfo, policy, notify: (_line, reason) => queueTtsNotice(sock, config.owner.jid, reason) });
-      if (voice && spoken.trim() !== replyText.trim()) {
-        shortened = true;
-        db.logEvent('tts_shortened', number, { from: replyText.length, to: spoken.length });
+      // If speech would omit part of the answer, keep the complete readable reply.
+      const chunk = speechTextFor(replyText, { langInfo, wholeOnly:true });
+      if (chunk) {
+        const spoken = policy ? await mediaSpeechText(chunk, null, policy) : chunk;
+        voice = spoken && speechTextFor(spoken, {wholeOnly:true}) && await buildVoiceNote(spoken, { langInfo, policy, notify: (_line, reason) => queueTtsNotice(sock, config.owner.jid, reason) });
       }
     } catch (err) {
       // A failed voice note is not a failed reply: the text goes out alone.
@@ -1735,8 +1773,9 @@ async function runBatch(sock, jid, number, items, ctx) {
     }
   }
 
-  const sent = await channel.say(replyText, { incomingText: humanText, voice, companionText: shortened });
+  const sent = await channel.say(replyText, { incomingText: humanText, voice });
   noteSent(Array.isArray(sent) ? sent.map((m) => m?.key?.id) : sent?.key?.id ? [sent.key.id] : []);
+  if (responseDenial(number, ctx.clock())) return;
   rememberClaims(number, replyText);
 
   // ── persist the turn ────────────────────────────────────
@@ -1833,12 +1872,19 @@ async function interpretItem({ transport, incoming, number }) {
       let speech;
       if (sttEnabled() && info.seconds <= config.stt.maxSeconds) {
         try {
-          const { buffer, mimetype } = await download({maxBytes: 25 * 1024 * 1024});
+          const { buffer, mimetype } = await download({ maxBytes: 25 * 1024 * 1024 });
           speech = await transcribe(buffer, { mimetype });
-        } catch { /* an unreadable note takes the same short clarification path */ }
+        } catch {
+          /* an unreadable note takes the same short clarification path */
+        }
       }
-      return { kind: 'voice', text: speech?.text || '', lang: speech?.language,
-        seconds: speech?.duration || info.seconds || 0, confidence: speech?.confidence };
+      return {
+        kind: 'voice',
+        text: speech?.text || '',
+        lang: speech?.language,
+        seconds: speech?.duration || info.seconds || 0,
+        confidence: speech?.confidence,
+      };
     }
 
     case 'image':
@@ -1867,9 +1913,17 @@ async function interpretItem({ transport, incoming, number }) {
       // Without a visual observation we can still handle the customer's caption or
       // a payment proof for an outstanding order. Never invent a description.
       const captionOnly = () => {
-        if (!caption && !mediaInScope('') && !db.get("SELECT 1 FROM orders WHERE chat=? AND status='awaiting_payment' LIMIT 1", [incoming.chat]))
+        if (
+          !mediaInScope('', caption) &&
+          !db.get("SELECT 1 FROM orders WHERE chat=? AND status='awaiting_payment' LIMIT 1", [incoming.chat])
+        )
           return scope('unclassified');
-        return { kind: 'image', text: caption || '[Image sent — I could not open it]', unreadable: !caption };
+        return {
+          kind: 'image',
+          text: caption || '[Image sent — I could not open it]',
+          unreadable: !caption,
+          readMedia,
+        };
       };
       if (!visionEnabled()) return captionOnly();
       const { buffer, mimetype } = await readMedia();
@@ -1881,6 +1935,8 @@ async function interpretItem({ transport, incoming, number }) {
       scope('in_scope');
       return {
         kind: 'image',
+        readMedia,
+        mimetype,
         text: vision.description,
         caption,
         provider: vision.provider,
@@ -1890,7 +1946,11 @@ async function interpretItem({ transport, incoming, number }) {
     case 'video': {
       const caps = videoCapabilities();
       if (!caps.ready) {
-        return { kind: 'video', text: caption || '[Video sent — I cannot watch videos right now]', unreadable: !caption };
+        return {
+          kind: 'video',
+          text: caption || '[Video sent — I cannot watch videos right now]',
+          unreadable: !caption,
+        };
       }
       const vision = await understandVideo({
         download: (opts) => transport.getMedia(incoming, opts),
@@ -1910,25 +1970,17 @@ async function interpretItem({ transport, incoming, number }) {
     }
 
     case 'document': {
-      let text;
+      let text, attachment;
       try {
-        const { buffer, mimetype } = await download({ maxBytes: CHAT_DOC_BYTES });
-        text = await extractText(buffer, { mimetype, fileName: info.fileName, chatUpload: true });
+        attachment = await download({ maxBytes: DOCUMENT_BYTES });
+        text = await extractText(attachment.buffer, { mimetype: attachment.mimetype, fileName: info.fileName });
       } catch (err) {
         if (err instanceof media.MediaTooBigError) return scope('byte_limit');
         if (err instanceof DocumentLimit) return scope(err.message);
         throw err;
       }
-      if (!mediaInScope(text || '', caption)) return scope('unrelated');
+      if (!documentInScope(text)) return scope('unrelated');
       scope('in_scope');
-      if (!text) {
-        return {
-          kind: 'document',
-          text: `[Document: ${info.fileName}] (could not read this format)`,
-          fileName: info.fileName,
-        };
-      }
-
       const brief = looksLikeBrief(text);
       if (brief) {
         const extracted = await extractProjectBrief(text, {
@@ -1951,6 +2003,9 @@ async function interpretItem({ transport, incoming, number }) {
 
       return {
         kind: 'document',
+        // Payment review reuses exactly the file we just checked, never a
+        // second unbounded download (or a different file from this batch).
+        attachment,
         text: understanding || text.slice(0, 700),
         fileName: info.fileName,
         isBrief: brief,
@@ -2015,13 +2070,11 @@ function renderForModel(parts) {
 
 // ── quote and invoice documents ─────────────────────────────
 /**
- * Attach the PDF, if the owner turned features.pdfInvoices on.
- *
- * Deliberately quiet: the text version is always sent first, so a missing font,
- * a bad logo or a transport without document support costs nothing. Every
- * failure is logged with its reason instead of vanishing.
+ * The document WITH the answer as its caption can replace the text; it is
+ * never a second message. Fall back to readable text if it cannot be built.
  */
-async function maybeSendInvoice(sock, jid, { order = null, quote = null, number = null } = {}) {
+async function maybeSendInvoice(sock, jid, { order = null, quote = null, number, caption } = {}) {
+  if (!caption || caption.length > 850) return null; // leave room for the optional disclosure
   try {
     const { pdfInvoicesEnabled, sendInvoice } = await import('../services/invoice.js');
     if (!pdfInvoicesEnabled()) return;
@@ -2029,7 +2082,8 @@ async function maybeSendInvoice(sock, jid, { order = null, quote = null, number 
       db.logEvent('invoice_skipped', number, 'transport has no document support');
       return;
     }
-    const res = await sendInvoice({ transport: sock, jid, order, quote, number });
+    const res = await sendInvoice({ transport: sock, jid, order, quote, number, caption });
+    if (res.sent) { noteSent([res.message?.key?.id]); return res; }
     if (!res.ok) db.logEvent('invoice_fallback', number, res.reason || 'unknown');
   } catch (err) {
     db.logEvent('invoice_error', number, err.message);
@@ -2037,12 +2091,14 @@ async function maybeSendInvoice(sock, jid, { order = null, quote = null, number 
 }
 
 // ── quote delivery ──────────────────────────────────────────
-async function deliverQuote(sock, jid, number, intake, quote, { channel = null } = {}) {
+async function deliverQuote(sock, jid, number, intake, quote, { channel = null, textOnly = false } = {}) {
   try {
     const quoteText = formatQuote(quote, intake.state.fields);
     // Through the batch channel when there is one: the quote is the reply, not
     // an extra bubble after it.
-    const sent = channel
+    const pdf = !textOnly && await maybeSendInvoice(sock, jid, {quote, number, caption:quoteText});
+    if (pdf) channel?.claim();
+    const sent = pdf ? [pdf.message] : channel
       ? await channel.say(quoteText, { incomingText: 'quote' })
       : await sendHuman(sock, jid, quoteText, { incomingText: 'quote' });
     if (channel && !sent) {
@@ -2050,7 +2106,6 @@ async function deliverQuote(sock, jid, number, intake, quote, { channel = null }
       return null;
     }
     noteSent((sent || []).map((m) => m?.key?.id));
-    await maybeSendInvoice(sock, jid, { quote, number });
 
     markQuoted(intake.state, quote);
 

@@ -344,7 +344,7 @@ export function systemPrompt({
   parts.push(mirrorInstruction(langInfo));
   parts.push(toneInstruction({ tone, formality: formality || OWNER.formality || 'auto' }));
   parts.push('You understand and write every major language: Urdu, Hindi, Arabic, Persian, Pashto, Bengali, Punjabi, Tamil, Turkish, Russian, Chinese, Japanese, Korean, Spanish, French, German, Portuguese, Indonesian, Swahili and the rest. The prompt is in English only for your benefit — answer in the client\'s language, whatever it is.');
-  parts.push('WhatsApp style: 1–3 short bubbles, max ~320 characters per bubble. No headings, no "Dear sir", no signature, no long preambles.');
+  parts.push('WhatsApp style: one short message, usually under 320 characters. No headings, no "Dear sir", no signature, no long preambles.');
   // Brevity is a shared rule, not a per-agent style: the same sentence in the
   // same place for every language and every pipeline that builds this prompt.
   parts.push(brevityInstruction({ maxSentences: maxSentences(), lang: langInfo?.code }));

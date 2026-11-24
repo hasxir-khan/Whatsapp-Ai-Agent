@@ -156,7 +156,7 @@ test('the retention purge takes the retry store with it', () => {
 });
 
 // ── 4. append upserts are a backlog, not history ───────────
-test('a recent append is processed; an old one is history', () => {
+test('a recent append is processed; an old one is history', async () => {
   const transport = Object.create(BaileysTransport.prototype);
   const now = Math.floor(Date.now() / 1000);
   const fresh = { key: { id: 'A1', remoteJid: JID }, message: { conversation: 'hi' }, messageTimestamp: now - 30 };
@@ -165,7 +165,10 @@ test('a recent append is processed; an old one is history', () => {
 
   assert.equal(transport.worthProcessing(fresh, 'append'), true);
   assert.equal(transport.worthProcessing(old, 'append'), false, 'an hour old is history');
-  assert.equal(transport.worthProcessing(mine, 'append'), false, 'our own echo is not a customer message');
+  assert.equal(transport.worthProcessing(mine, 'append'), true, 'a real manual message starts personal silence');
+  const { noteSent } = await import('../src/services/traffic.js');
+  noteSent([mine.key.id]);
+  assert.equal(transport.worthProcessing(mine, 'append'), false, 'a known bot echo is not owner activity');
   assert.equal(transport.worthProcessing(fresh, 'notify'), true);
   assert.equal(transport.worthProcessing({ key: { id: 'A4' } }, 'append'), false, 'a stub has nothing to answer');
   assert.equal(transport.worthProcessing(fresh, 'replace'), false);

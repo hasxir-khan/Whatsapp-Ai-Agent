@@ -19,6 +19,8 @@ import {
   deleteKnowledgeSource,
 } from '../utils/db.js';
 
+import { readDocumentFile, readDocumentStream, checkBytes, checkTextPages } from './documentLimits.js';
+
 const CHUNK_SIZE = 900;
 const CHUNK_OVERLAP = 120;
 
@@ -93,26 +95,13 @@ export function htmlToText(html) {
     .trim();
 }
 
-async function fetchWithTimeout(url, ms = 15000) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), ms);
-  try {
-    return await fetch(url, {
-      signal: controller.signal,
-      headers: { 'User-Agent': 'WhatsApp-AI-Agent/9 (+business knowledge import)' },
-    });
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 export function isUrl(value) {
   return /^https?:\/\//i.test(String(value || '').trim());
 }
 
 /** Ingest raw text under a named source. */
 export function ingestText(text, { source = 'text:untitled', title = null } = {}) {
-  const chunks = chunkText(text);
+  const chunks = chunkText(checkTextPages(String(text)));
   if (!chunks.length) throw new Error('That document had no readable text.');
   const count = replaceKnowledgeSource(source, chunks, { title, rules: { chunkSize: CHUNK_SIZE, overlap: CHUNK_OVERLAP } });
   return { source, title, chunks: count, chars: String(text).length };
@@ -122,10 +111,7 @@ export function ingestText(text, { source = 'text:untitled', title = null } = {}
 export async function ingestFile(filePath, { title = null } = {}) {
   const abs = path.resolve(filePath);
   if (!fs.existsSync(abs)) throw new Error(`File not found: ${filePath}`);
-  const stat = fs.statSync(abs);
-  if (stat.isDirectory()) throw new Error(`${filePath} is a folder — point me at a file`);
-  if (stat.size > 25 * 1024 * 1024) throw new Error('That file is bigger than 25 MB. Split it, or paste the important part.');
-  const buffer = fs.readFileSync(abs);
+  const buffer = await readDocumentFile(abs);
   const name = path.basename(abs);
   const text = await extractText(buffer, { fileName: name, mimetype: '' });
   if (!text || !String(text).trim()) {
@@ -139,17 +125,27 @@ export async function ingestFile(filePath, { title = null } = {}) {
 export async function ingestUrl(url, { title = null } = {}) {
   const clean = String(url || '').trim();
   if (!isUrl(clean)) throw new Error('That does not look like a URL (needs http:// or https://).');
-  const res = await fetchWithTimeout(clean);
+  const res = await fetch(clean, {
+    signal: AbortSignal.timeout(15000),
+    headers: { 'User-Agent': 'WhatsApp-AI-Agent/9 (+business knowledge import)' },
+  });
   if (!res.ok) throw new Error(`Could not fetch ${clean} (HTTP ${res.status}).`);
   const type = res.headers.get('content-type') || '';
-  const body = await res.arrayBuffer();
-  let text;
-  if (type.includes('pdf')) {
-    text = await extractText(Buffer.from(body), { fileName: 'page.pdf', mimetype: 'application/pdf' });
-  } else {
-    const html = Buffer.from(body).toString('utf8');
-    text = htmlToText(html);
+  try {
+    checkBytes(Number(res.headers.get('content-length')));
+  } catch (err) {
+    await res.body?.cancel();
+    throw err;
   }
+  const body = await readDocumentStream(res.body);
+  const fileName = new URL(clean).pathname;
+  const html =
+    type.includes('html') &&
+    !body.subarray(0, 5).equals(Buffer.from('%PDF-')) &&
+    body.subarray(0, 2).toString() !== 'PK';
+  const text = html
+    ? htmlToText(body.toString('utf8'))
+    : await extractText(body, { fileName, mimetype: type || 'text/plain' });
   if (!text || !text.trim()) throw new Error('That page had no readable text (it may need JavaScript).');
   const source = `url:${clean}`;
   return ingestText(text, { source, title: title || new URL(clean).hostname });

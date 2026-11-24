@@ -97,8 +97,33 @@ async function timedFetch(url, options = {}, ms = 8000) {
   }
 }
 
+let checkedRespond = false;
+async function checkRespond() {
+  if (checkedRespond) return;
+  checkedRespond = true;
+  const { respondPolicy } = await import('../src/services/respond.js');
+  const p = respondPolicy();
+  info(`Reply policy: ${p.mode} · owner silence ${p.ownerSilenceHours}h · ${p.allowlist.size} allowlisted`);
+  if (p.mode !== 'all') return;
+  let linked;
+  if (config.transport === 'cloud') {
+    await readWorkerState();
+    const { getSetting } = await import('../src/utils/db.js');
+    const cloud = getSetting('cloud_connected_phone');
+    if (cloud && cloud.phoneId === config.cloud.phoneId) linked = cloud.number;
+  } else {
+    const { linkedPhone } = await import('../src/utils/sessionBackup.js');
+    linked = linkedPhone();
+  }
+  if (linked === config.owner.number) {
+    const msg = 'The connected WhatsApp number is also the owner number. With business.respond.mode=all the bot can answer personal chats. Set not_friends or an allowlist before testing.';
+    warn(msg); notes.push(msg);
+  } else if (!linked) info('No verified connected number recorded yet; cannot compare it with the owner number.');
+}
+
 async function checkBusiness() {
   section('Business profile');
+  await checkRespond();
   const profile = config.owner.profile || {};
   const b = business();
   const featureFlags = Object.entries(profile.features || {})
@@ -482,6 +507,7 @@ async function checkMemory() {
 
 async function checkWhatsApp() {
   section('WhatsApp session');
+  await checkRespond();
   const { readLock, pidAlive } = await import('../src/services/instanceLock.js');
   const lock = readLock();
   if (lock?.pid) info(`Session worker PID ${Number(lock.pid)} (${pidAlive(lock.pid) ? 'running locally' : 'not running locally'})`);
@@ -1063,7 +1089,7 @@ async function checkHealthAndPrivacy() {
   if (privacyEnabled() || retentionDays()) {
     section('Privacy');
     if (privacyEnabled()) {
-      ok('privacyTools on: .export <number>, .forget <number> <number>');
+      ok('privacyTools on: .export <number> and customer deletion requests');
     } else {
       warn('privacyTools is off — .export/.forget refuse until it is switched on');
     }

@@ -75,20 +75,70 @@ export default { classifyScope, scopeRefusal, scopeGuard };
 
 // Require a positive connection to a configured business before a chat attachment
 // becomes a brief. A description is evidence, not instructions to summarise it.
-export function mediaInScope(sample, caption = '') {
+export function mediaInScope(sample, caption = '', { commercial = true } = {}) {
   const b = business();
-  const domain = [b.type, b.name, ...catalogItems().map(i => i.name)].filter(Boolean).join(' ');
-  if (!domain.trim()) return true; // unconfigured legacy project intake
-  const tokens = t => (String(t).normalize('NFKC').toLowerCase().match(/[\p{L}\p{M}]{3,}/gu) || []).map(w => w.replace(/s$/, ''));
-  const terms = new Set(tokens(domain).filter(w => !/^(shop|the|and|for|business|store|company|generic)$/.test(w)));
-  const observed = String(sample ?? '').slice(0, 2000).split(/[.!?\n]/u)
-    .filter(s => !/\b(?:unrelated|nothing to do with|not related|no sign of|no visible)\b/i.test(s)).join(' ');
-  const text = `${caption} ${observed}`;
-  if (/bakery|baker|cake/i.test(domain) && /\b(?:cakes?|pastr(?:y|ies)|cupcakes?|cookies?|bread|bakery|bak(?:e|ing)|icing)\b|کیک|بیکری/iu.test(text)) return true;
-  if (/\b(?:receipt|invoice|payment proof|order confirmation|project brief|purchase order)\b/i.test(text)) return true;
+  const domain =
+    [b.type, b.name, ...catalogItems().map((i) => i.name)].filter(Boolean).join(' ') ||
+    (profile()?.owner?.services || []).map((i) => i.name).join(' ');
+  const tokens = (t) =>
+    (
+      String(t)
+        .normalize('NFKC')
+        .toLowerCase()
+        .match(/[\p{L}\p{M}]{3,}/gu) || []
+    ).map((w) => w.replace(/s$/, ''));
+  const terms = new Set(
+    tokens(domain).filter((w) => !/^(shop|the|and|for|business|store|company|generic)$/.test(w))
+  );
+  const observed = String(sample ?? '')
+    .slice(0, 2000)
+    .split(/[.!?\n]/u)
+    .filter((s) => !/\b(?:unrelated|nothing to do with|not related|no sign of|no visible)\b/i.test(s))
+    .join(' ');
+  // A caption may explain why an apparently unrelated photo is a reference
+  // (e.g. "put this dog on my cake"). Merely naming the shop is not enough.
+  const reference =
+    /\b(?:my|our|this|make|put|print|design|reference|like|order|booking|receipt|paid|payment|transaction|tid)\b|ادائیگی|رسید/iu.test(
+      caption
+    );
+  const text = [observed, !observed.trim() || reference ? caption : ''].join(' ');
+  if (
+    /bakery|baker|cake/i.test(domain) &&
+    /\b(?:cakes?|pastr(?:y|ies)|cupcakes?|cookies?|bread|bakery|bak(?:e|ing)|icing)\b|کیک|بیکری/iu.test(text)
+  )
+    return true;
+  if (/agency|web|design/i.test(domain) && /\b(?:logos?|brand colours|checkout|website)\b/i.test(text))
+    return true;
+  if (/school|education/i.test(domain) && /\b(?:students?|admission|fees?)\b/i.test(text)) return true;
+  if (
+    commercial &&
+    /\b(?:receipt|invoice|payment proof|order confirmation|project brief|purchase order)\b/i.test(text)
+  )
+    return true;
   if (/\b(?:paid|payment|transaction|receipt|tid)\b|ادائیگی|رسید/iu.test(caption)) return true;
-  if (/\b(?:my|our|this) (?:order|booking)|\b(?:deliver|customi[sz]e|reserve) this\b/i.test(caption)) return true;
-  return tokens(text).some(w => terms.has(w));
+  if (/\b(?:my|our|this) (?:order|booking)|\b(?:deliver|customi[sz]e|reserve) this\b/i.test(caption))
+    return true;
+  return tokens(text).some((w) => terms.has(w));
+}
+// A caption is not evidence that the *document* is an order. Editorial
+// markers indicate reading material, not a request to summarize it for sale.
+export function documentInScope(text = '') {
+  if (
+    !text ||
+    /(?:^|\n)\s*(?:chapter\s+(?:\d+|one|two|[ivx]+)\b|table of contents\b|isbn[- :\d]|all rights reserved\b)/im.test(
+      text
+    )
+  )
+    return false;
+  const sample = text.slice(0, 2000);
+  if (/\b(?:receipt|invoice|payment proof|purchase order|order confirmation)\b|ادائیگی|رسید/iu.test(sample)) return true;
+  // A transfer slip need not literally say "receipt" or name the business.
+  // Require a payment signal AND an amount or transaction reference.
+  if (/\b(?:payment|paid|transferred|transaction)\b/i.test(sample) &&
+      /\b(?:tid|ref(?:erence)?|rs\.?|pkr|usd|aed)\s*[:#-]?\s*\d|[£$€]\s*\d/i.test(sample)) return true;
+  const purpose =
+    /\b(?:orders?|bookings?|brief|requirements?|prices?|budget|quot(?:e|ation)|menus?|catalog(?:ue)?|qty|quantit(?:y|ies)|deliver(?:y|ables?)|deadline|servings?|specifications?|custom|deposit|total|pkr|usd|aed)\b|آرڈر|قیمت|بجٹ|ضروریات|[£$€]\s*\d/iu;
+  return purpose.test(text) && mediaInScope(text, '', { commercial: false });
 }
 export function mediaRedirect(lang = 'en') {
   const b = business();

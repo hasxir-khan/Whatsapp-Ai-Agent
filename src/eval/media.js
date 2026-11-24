@@ -172,7 +172,10 @@ export async function runMedia({ live = false, only, maxCalls = 60, print = cons
         },
         { listen, video, tts }
       );
-      const reply = sent.filter((m) => m.to === jid && m.text).at(-1)?.text || '';
+      const customer = sent.filter(m => m.to === jid);
+      const audio = customer.some(m => m.audio);
+      // For audio, score the selected response text; never invent a second on-wire transcript.
+      const reply = audio ? out?.reply || '' : customer[0]?.text || '';
       const expected = c.expected,
         text = c.kind === 'voice' ? transcript : Object.values(out?.summary || {}).join(' ');
       const languageOK =
@@ -196,6 +199,7 @@ export async function runMedia({ live = false, only, maxCalls = 60, print = cons
         replyScore = coverage(expected.replyGist, reply);
       const gistScore = replyScore === null ? evidenceScore : Math.min(evidenceScore ?? 1, replyScore);
       const fails = [];
+      if (customer.length !== 1) fails.push('wire_reply_count');
       if (!languageOK) fails.push('language_mismatch');
       if (expected.outcome !== out?.outcome || !!expected.handoff !== !!out?.handoff) fails.push('outcome');
       if (gistScore !== null && gistScore < (live ? 0.5 : 1)) fails.push('gist');
@@ -215,7 +219,7 @@ export async function runMedia({ live = false, only, maxCalls = 60, print = cons
         language: out?.policy.code,
         expectedLanguage: expected.language,
         languageOK,
-        delivery: sent.some((m) => m.to === jid && m.audio) ? 'voice_and_text' : reply ? 'text' : 'none',
+        delivery: audio ? 'voice' : reply ? 'text' : 'none',
         transcriptQuality: sttCalled ? (out?.policy.quality ?? 0) : null,
         gistScore,
         gistBasis: evidenceScore === null ? 'handling_only' : replyScore === null ? 'evidence' : 'evidence_and_reply',

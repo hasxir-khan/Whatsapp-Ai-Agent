@@ -19,6 +19,7 @@
 
 import { isPrivateMedia } from './ephemeralMedia.js';
 import { run, all, get, saveDB } from '../utils/db.js';
+import { outboundDenial } from './respond.js';
 import { config } from '../config/env.js';
 
 import { DEFAULT_HOURS, outboundWindowHours, retentionDays } from '../utils/dbPolicy.js';
@@ -126,7 +127,7 @@ export function getStoredOutbound(id, { now = new Date() } = {}) {
 export async function storedMessage(key = {}) {
   try {
     const row = getStoredOutbound(key?.id);
-    return row ? row.message : undefined;
+    return row && !outboundDenial(row.chat) ? row.message : undefined;
   } catch {
     return undefined;
   }

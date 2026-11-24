@@ -555,8 +555,8 @@ export async function runScenario(scenario, { mode = 'deterministic', model, non
     const leftover = steps.length ? model.endTurn() : 0;
 
     const sent = transport.sent.slice(sentStart);
-    const replies = sent.filter((s) => s.jid === transport.jid).map((s) => String(s.payload?.text || ''));
-    const owner = sent.filter((s) => s.jid.startsWith(ownerNumber)).map((s) => String(s.payload?.text || ''));
+    const replies = sent.filter((s) => s.jid === transport.jid).map((s) => String(s.payload?.text || s.payload?.caption || ''));
+    const owner = sent.filter((s) => s.jid.startsWith(ownerNumber)).map((s) => String(s.payload?.text || s.payload?.caption || ''));
 
     for (const text of replies) run.replies.push({ turn: index, text, kind: 'customer' });
     for (const text of owner) run.ownerMessages.push({ turn: index, text, kind: 'owner' });
@@ -592,8 +592,7 @@ export async function runScenario(scenario, { mode = 'deterministic', model, non
       pendingBefore,
       pendingAfter,
       replies: replies.length,
-      // Logical replies (one per batch), which is what "one reply per message"
-      // means: three bubbles of one answer are still one reply.
+      // Diagnostic only. The one-reply assertion counts customer wire payloads.
       batches: Math.max(0, batches - batchesBefore),
     });
     run.agentTrail.push({ turn: index, agent: activeAgent });

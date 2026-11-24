@@ -77,7 +77,7 @@ export class TransportError extends Error {
  */
 export function normalizeIncoming(partial = {}) {
   const chat = partial.chat || '';
-  const number = String(partial.number || chat.split('@')[0] || '').replace(/[^\d]/g, '');
+  const number = jidToNumber(partial.number || chat);
   return {
     id: partial.id || null,
     chat,

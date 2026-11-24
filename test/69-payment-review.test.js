@@ -406,7 +406,7 @@ test('an image with a payment caption opens one request and the order stays unpa
   assert.ok(textsTo(s, OWNER).some((t) => /Payment to review/.test(t)));
 });
 
-test('a PDF receipt is read from its text and carded like a screenshot', async () => {
+test('a receipt document without a receipt heading is read once and carded like a screenshot', async () => {
   clean();
   db.upsertContact(CLIENT, { jid: `${CLIENT}@s.whatsapp.net`, name: 'Test Client', category: 'lead' });
   db.run('UPDATE contacts SET message_count = 6 WHERE number = ?', [CLIENT]);
@@ -416,11 +416,12 @@ test('a PDF receipt is read from its text and carded like a screenshot', async (
     buffer: Buffer.from('JazzCash payment successful. Rs 7,500 to Test Studio account **** 1234. TID 99112233. 17/03/2026 14:32'),
     mimetype: 'text/plain',
   };
-  const original = s.getMedia;
-  s.getMedia = async () => {
-    const media = s.nextMedia;
-    s.nextMedia = null;
-    return media || original();
+  const attachment = s.nextMedia;
+  let reads = 0;
+  s.getMedia = async (_incoming, {maxBytes}) => {
+    reads++;
+    assert.equal(maxBytes, 4 * 1024 * 1024);
+    return attachment;
   };
   await say(s, { documentMessage: { mimetype: 'text/plain', fileName: 'receipt.txt', fileLength: '120', pageCount: 1 } });
   const rows = db.all('SELECT * FROM decision_requests');
@@ -428,6 +429,8 @@ test('a PDF receipt is read from its text and carded like a screenshot', async (
   assert.equal(rows[0].order_id, o.id);
   const proof = db.all('SELECT * FROM payment_proofs')[0];
   assert.equal(proof.kind, 'document');
+  assert.equal(reads, 1, 'review uses the already bounded document');
+  assert.equal(proof.bytes, attachment.buffer.length);
   assert.ok(textsTo(s, OWNER).some((t) => /Payment to review/.test(t)));
 });
 

@@ -2,18 +2,19 @@
 // "Delete for everyone" watchdog: if a client says something and then deletes
 // it, the owner still gets to see it (with the original timestamp).
 
+import { responseDenial } from './respond.js';
 import { config } from '../config/env.js';
 import { rememberIncoming, recallIncoming, logEvent } from '../utils/db.js';
 import { jidToNumber, describeMessage, chatKind } from './media.js';
 
 /** Remember incoming content so it can be recovered if deleted. */
-export function rememberMessage(msg) {
+export function rememberMessage(msg, number) {
   try {
     const msgId = msg?.key?.id;
     if (!msgId) return;
     const info = describeMessage(msg);
     const body = (info.text || '').slice(0, 1500);
-    rememberIncoming(msgId, jidToNumber(msg.key.remoteJid || ''), info.kind, body || null);
+    rememberIncoming(msgId, number || jidToNumber(msg.key.remoteJid || ''), info.kind, body || null);
   } catch {
     /* never break the main flow */
   }
@@ -43,6 +44,7 @@ export async function handleDeletedMessage(sock, updates = []) {
     if (!stored) continue;
 
     const number = stored.number;
+    if (responseDenial(number)) continue;
     const lines = [
       '🗑️ *Deleted message*',
       '',

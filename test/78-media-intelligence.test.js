@@ -32,7 +32,7 @@ const { CloudTransport } = await import('../src/transport/cloud.js');
 const { handleOwnerCommand } = await import('../src/handlers/ownerCommands.js');
 const { sendHuman } = await import('../src/core/humanizer.js');
 const { createReplyChannel } = await import('../src/core/replyChannel.js');
-const { createTypingSession, startMediaHolding } = await import('../src/core/timing.js');
+const { createTypingSession } = await import('../src/core/timing.js');
 const { notifyMediaQuota } = await import('../src/services/health.js');
 const { resetBreakers } = await import('../src/services/agents.js');
 const { buildVoiceNote, configuredVoice } = await import('../src/services/tts.js');
@@ -217,7 +217,7 @@ test('clarification is a single short question, no brain call; missing/failed vo
   assert.deepEqual(good.texts, ['Are you asking about the shop hours?']);
 });
 test(
-  'real voice-builder shape reaches sendHuman: matching adapter, capped Opus and short companion text',
+  'real voice-builder shape reaches sendHuman: matching adapter and one capped Opus note',
   { skip: !hasFfmpeg() && 'requires ffmpeg' },
   async () => {
     const old = config.tts.maxSeconds;
@@ -234,7 +234,7 @@ test(
         adapters: forVoice('Can you tell me when the shop opens?', 'English', 6, { edge: provider }),
       });
       assert.equal(asked, 'en-US-AriaNeural');
-      assert.equal(texts.length, 1);
+      assert.equal(texts.length, 0);
       const note = sock.sent.find((m) => m.jid === jid && m.payload.audio)?.payload;
       assert.equal(note.ptt, true);
       const out = path.join(root, 'result.ogg');
@@ -510,7 +510,7 @@ test('each frame-provider HTTP attempt reserves before fetch; timeout opens the 
   assert.equal(gate.errors, 3);
   assert.ok(!JSON.stringify(db.all('SELECT * FROM events')).includes('PRIVATE_PROVIDER_SENTENCE'));
 });
-test('processing refreshes beyond the ordinary hard cap and holding line is sent once, before completion', async () => {
+test('processing refreshes presence beyond the ordinary hard cap without a holding message', async () => {
   const states = [],
     events = [];
   const session = createTypingSession({}, 'chat', {
@@ -518,18 +518,9 @@ test('processing refreshes beyond the ordinary hard cap and holding line is sent
     processing: true,
     setPresence: (state) => states.push(state),
   });
-  const stop = startMediaHolding({
-    receivedAt: Date.now(),
-    timing: { enabled: true, holdingAfterMs: 12 },
-    send: () => events.push('hold'),
-  });
   await wait(58);
   assert.ok(session.alive);
   assert.ok(session.refreshes >= 2);
-  await stop();
-  await stop();
-  events.push('done');
-  assert.deepEqual(events, ['hold', 'done']);
   await session.stop();
   assert.equal(states.at(-1), 'paused');
 });
@@ -624,7 +615,7 @@ test('vision pool is shared with ordinary images and never overspends across a m
   assert.equal(calls, 1);
 });
 test(
-  'real handler: keep typing through frame analysis, one live holding line then a single confirmation',
+  'real handler: keep typing through frame analysis, no holding line, one visible confirmation',
   { skip: !hasFfmpeg() && 'requires ffmpeg' },
   async () => {
     const envs = [
@@ -667,9 +658,9 @@ test(
         message: { videoMessage: { mimetype: 'video/mp4' } },
       });
       assert.ok(await drainBatches());
-      assert.ok(during);
-      assert.equal(sock.sent.filter((m) => m.payload?.text === 'I’m checking the clip.').length, 1);
-      assert.equal(sock.sent.filter((m) => m.jid.startsWith('12025550127') && m.payload.text).length, 2);
+      assert.equal(during, false);
+      assert.equal(sock.sent.filter((m) => m.payload?.text === 'I’m checking the clip.').length, 0);
+      assert.equal(sock.sent.filter((m) => m.jid.startsWith('12025550127') && m.payload.text).length, 1);
       assert.match(sock.sent.at(-1).payload.text, /lamp.*\?/);
       assert.equal(sock.presence.at(-1).state, 'paused');
     } finally {
@@ -809,7 +800,7 @@ test('if the Cloud owner window expires during send, only a body-free chat point
   assert.ok(!JSON.stringify(exportContact(number)).includes(secret));
 });
 test(
-  'Roman Urdu companion stays Latin while the Urdu voice adapter receives Urdu script',
+  'Roman Urdu reply becomes one Urdu note without a second transcript',
   { skip: !hasFfmpeg() && 'requires ffmpeg' },
   async () => {
     const roman = 'Kya aap neelay lamp ki availability pooch rahe hain?',
@@ -830,7 +821,8 @@ test(
     const sock = sockFor(),
       { result, texts } = await turn(sock, { kind: 'voice', adapters });
     assert.equal(result.policy.code, 'roman-ur');
-    assert.deepEqual(texts, [roman]);
+    assert.deepEqual(texts, []);
+    assert.equal(result.reply, roman);
     assert.deepEqual(calls, [[spoken, 'ur-PK-UzmaNeural']]);
     assert.ok(sock.sent.some((m) => m.payload.ptt));
   }

@@ -1,3 +1,4 @@
+import { atCustomerWire, wireTransport, guardsCustomerWire, assertMaySend } from './replyDelivery.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHmac } from 'node:crypto';
@@ -91,14 +92,15 @@ export async function handover(t, jid, number, now = Date.now()) {
   run("INSERT INTO billing_counts VALUES(?,'handover',?,1)", [month, actor]);
   saveDB(true);
   return privateMedia(() =>
-    rawSend.has(t) ? rawSend.get(t)(jid, { text: copy }) : t.sendMessage(jid, { text: copy })
+    rawSend.has(t) ? rawSend.get(t)(jid, { text: copy }) : wireTransport(t).sendMessage(jid, { text: copy })
   );
 }
 export function protectTransport(t) {
   if (!billedWorker() || rawSend.has(t)) return;
   const send = t.send.bind(t);
-  rawSend.set(t, send);
+  rawSend.set(t, t[guardsCustomerWire] ? send : (jid, payload) => atCustomerWire(jid, () => send(jid, payload)));
   const guard = (jid) => {
+    assertMaySend(jid);
     const e = workerAccess();
     if (!e?.canRun) throw Error('assistant_paused');
     const number = String(jid).split('@')[0];

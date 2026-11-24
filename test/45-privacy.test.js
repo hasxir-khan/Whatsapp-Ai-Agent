@@ -124,7 +124,7 @@ function reset() {
 
 // ── the flag ────────────────────────────────────────────────
 
-test('privacy tools are off unless the owner turns them on', async () => {
+test('owner erasure remains available even when optional privacy tools are off', async () => {
   reset();
   writeProfile({ features: { privacyTools: false } });
   assert.equal(privacy.privacyEnabled(), false);
@@ -132,7 +132,8 @@ test('privacy tools are off unless the owner turns them on', async () => {
   const { handleOwnerCommand } = await import('../src/handlers/ownerCommands.js');
   const sock = fakeSock();
   const reply = await handleOwnerCommand(sock, '923001234567@s.whatsapp.net', `.forget ${CUSTOMER} ${CUSTOMER}`, OWNER);
-  assert.match(reply.reply, /Privacy tools are off/);
+  assert.match(reply.reply, /Forgot/);
+  assert.ok(db.isForgotten(CUSTOMER));
   assert.equal(counts(CUSTOMER).messages, 0);
   writeProfile();
 });
@@ -328,7 +329,7 @@ test('a request is recorded for the owner, acknowledged in the customer\'s langu
   assert.equal(privacy.privacyQueue(5).length, 1);
 });
 
-test('the owner sees the queue and must type the number twice', async () => {
+test('the owner sees the queue and can erase one number in one step', async () => {
   reset();
   seed(CUSTOMER);
   privacy.requestDeletion(CUSTOMER);
@@ -338,16 +339,12 @@ test('the owner sees the queue and must type the number twice', async () => {
   const queue = await handleOwnerCommand(sock, '923001234567@s.whatsapp.net', '.forget', OWNER);
   assert.match(queue.reply, new RegExp(CUSTOMER));
 
-  const once = await handleOwnerCommand(sock, '923001234567@s.whatsapp.net', `.forget ${CUSTOMER}`, OWNER);
-  assert.match(once.reply, /type it twice/i);
-  assert.ok(counts(CUSTOMER).messages > 0, 'one mention deletes nothing');
-
   const mismatch = await handleOwnerCommand(sock, '923001234567@s.whatsapp.net', `.forget ${CUSTOMER} ${OTHER}`, OWNER);
   assert.match(mismatch.reply, /do not match/i);
   assert.ok(counts(CUSTOMER).messages > 0);
 
-  const twice = await handleOwnerCommand(sock, '923001234567@s.whatsapp.net', `.forget ${CUSTOMER} ${CUSTOMER}`, OWNER);
-  assert.match(twice.reply, /Forgot/);
+  const once = await handleOwnerCommand(sock, '923001234567@s.whatsapp.net', `.forget ${CUSTOMER}`, OWNER);
+  assert.match(once.reply, /Forgot/);
   assert.equal(counts(CUSTOMER).messages, 0);
   assert.equal(privacy.privacyQueue(5).length, 0, 'the request is closed by the deletion');
 });

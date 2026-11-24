@@ -194,7 +194,7 @@ export function saveStep(slug, accountId, { step, patch = {}, now = Date.now() }
 
 /**
  * Documents go through `learn` exactly as they do in the admin panel: the same
- * 5 MB limit, the same extension whitelist, the same pipeline.
+ * 4 MiB limit, the same extension whitelist, the same pipeline.
  */
 export const addDocument = (slug, accountId, opts) => withWorker(slug, () => learnWhileStopped(slug, accountId, opts));
 async function learnWhileStopped(slug, accountId, { name, buffer, now = Date.now() } = {}) {
@@ -217,7 +217,7 @@ async function learnWhileStopped(slug, accountId, { name, buffer, now = Date.now
       error: saved.reason,
       message:
         saved.reason === 'too_large'
-          ? 'That file is bigger than 5 MB.'
+          ? 'That file is bigger than 4 MiB.'
           : saved.reason === 'type_not_allowed'
             ? `Allowed types: ${(saved.allowed || []).join(', ')}`
             : 'That file could not be read.',

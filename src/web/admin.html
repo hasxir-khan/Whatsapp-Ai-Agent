@@ -125,7 +125,7 @@
         <input type="file" id="file" accept=".pdf,.txt,.md,.csv,.docx,.png,.jpg,.jpeg">
         <button id="upload">Upload &amp; learn</button>
         <span class="msg" id="upload-msg"></span>
-        <div class="kv">pdf, txt, md, csv, docx, png, jpg — up to 5 MB.</div>
+        <div class="kv">pdf, txt, md, csv, docx, png, jpg — up to 4 MiB.</div>
       </section>
 
       <section>
@@ -453,7 +453,7 @@
   $('upload').onclick = () => withBusy('upload', async () => {
     const file = $('file').files[0];
     if (!file) return say('upload-msg', 'Choose a file first.', 'warnc');
-    if (file.size > 5 * 1024 * 1024) return say('upload-msg', 'That file is over 5 MB.', 'err');
+    if (file.size > 4 * 1024 * 1024) return say('upload-msg', 'That file is over 4 MiB.', 'err');
     say('upload-msg', 'Uploading…');
     try {
       const buffer = await file.arrayBuffer();

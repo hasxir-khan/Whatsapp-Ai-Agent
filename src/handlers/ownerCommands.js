@@ -3,6 +3,7 @@
 // Everything is prefixed with a dot so normal messages never trigger them.
 
 import fs from 'node:fs';
+import { phone } from '../services/respond.js';
 import {
   config, normalizePhone, teamMembers, teamMember, can, teamPermissions,
 } from '../config/env.js';
@@ -81,7 +82,8 @@ const HELP = `*Bot commands*
 .ai on|off – global switch
 .export – JSON backup of leads + chats
 .export 92300… – everything held about one contact (a file)
-.forget 92300… 92300… – delete that contact everywhere (type the number twice)
+.contact 92300… – inspect one contact’s stored data privately
+.forget 92300… – erase that contact in one step
 .orders – open orders (.order <id> for one)
 .status <id> <state> – move an order (ready, out_for_delivery, delivered…)
 .tag <number> <tag> / .untag / .tags / .find <tag> / .note <number> <text>
@@ -234,7 +236,7 @@ const COMMAND_PERMISSION = {
 };
 
 const OWNER_ONLY = new Set([
-  'export', 'sync', 'ai', 'voice', 'media', 'block', 'unblock', 'set', 'addservice', 'addfaq',
+  'contact', 'forget', 'export', 'sync', 'ai', 'voice', 'media', 'block', 'unblock', 'set', 'addservice', 'addfaq',
   'features', 'knowledge', 'tools', 'intents', 'growth', 'optouts', 'bookings', 'cancel', 'approve', 'skip',
   'done', 'paid', 'referrals', 'content', 'campaign', 'invoice', 'rules', 'approve-rule', 'reject-rule',
   'inbox', 'link', 'links', 'qr', 'poster',
@@ -456,8 +458,8 @@ export async function handleOwnerCommand(sock, chatJid, text, from = config.owne
         };
       }
       const [, pathArg, rawValue] = match;
-      const value = coerceValue(rawValue);
       try {
+        const value = pathArg === 'business.respond.allowlist' ? JSON.parse(rawValue) : coerceValue(rawValue);
         setPath(pathArg, value);
         return { handled: true, reply: `✔ Saved ${pathArg} = ${typeof value === 'string' ? value : JSON.stringify(value)}\nLive now — no restart needed.` };
       } catch (err) {
@@ -1326,24 +1328,29 @@ export async function handleOwnerCommand(sock, chatJid, text, from = config.owne
       return { handled: true, reply: `Bot is now ${mode === 'on' ? 'ON' : 'OFF'} for everyone.` };
     }
 
+    case 'contact':
     case 'export': {
+      const inspect = cmd === 'contact';
+      if (inspect && (chatJid !== config.owner.jid || !isOwner)) return {handled:true, reply:'Use Message yourself for private contact data.'};
+      const subject = inspect ? phone(arg) : target;
+      if (inspect && !subject) return {handled:true, reply:'Usage: .contact <phone number with country code>'};
       // `.export <number>` is a privacy export for one person, not a backup.
-      if (target) {
+      if (subject) {
         const { privacyEnabled, exportContact, exportFileName } = await import('../services/privacy.js');
-        if (!privacyEnabled()) {
+        if (!inspect && !privacyEnabled()) {
           return { handled: true, reply: 'Privacy tools are off. Turn them on first: .set features.privacyTools true' };
         }
-        const exported = exportContact(target);
-        if (!exported.ok) return { handled: true, reply: `Could not export: ${exported.reason}` };
+        const exported = exportContact(subject, {includeInactive:inspect});
+        if (!exported.ok) return { handled: true, reply: inspect && exported.reason === 'forgotten' ? 'This contact is already forgotten. A do-not-contact marker remains.' : `Could not export: ${exported.reason}` };
         const counts = Object.entries(exported.counts).filter(([, n]) => n).map(([key, n]) => `${key} ${n}`).join(' · ');
         try {
           await sock.sendMessage(chatJid, {
             document: Buffer.from(exported.text, 'utf8'),
-            fileName: exportFileName(target),
+            fileName: exportFileName(subject),
             mimetype: 'application/json',
-            caption: `📄 +${target}: ${counts || 'nothing stored'}`,
+            caption: `📄 +${subject}: ${counts || 'no activity stored'}.` + (inspect ? `\nErase this contact: .forget ${subject}` : ''),
           });
-          logEvent('privacy_export', target, exported.counts);
+          logEvent('privacy_export', subject, exported.counts);
           return { handled: true };
         } catch (err) {
           return { handled: true, reply: `Export built but not sent: ${err.message}` };
@@ -1548,6 +1555,7 @@ export async function handleOwnerCommand(sock, chatJid, text, from = config.owne
     case 'forget': {
       const { privacyEnabled, forgetContact, privacyQueue } = await import('../services/privacy.js');
 
+      if (chatJid !== config.owner.jid) return {handled:true, reply:'Use Message yourself to erase a contact.'};
       // `.forget` with no arguments: who is waiting to be forgotten?
       if (!args.length) {
         const queue = privacyQueue(10);
@@ -1561,28 +1569,17 @@ export async function handleOwnerCommand(sock, chatJid, text, from = config.owne
             lines.push(`• +${row.number} — asked ${when}`);
           }
           lines.push('');
-          lines.push('Delete one with: .forget <number> <number>');
+          lines.push('Delete one with: .forget <number>');
         }
         return { handled: true, reply: lines.join('\n') };
       }
 
-      if (!privacyEnabled()) {
-        return { handled: true, reply: 'Privacy tools are off. Turn them on first: .set features.privacyTools true' };
-      }
-
-      const first = normalizePhone(args[0] || '');
-      const second = normalizePhone(args[1] || '');
-      if (!first) return { handled: true, reply: 'Which number? .forget 923001234567 923001234567' };
-      if (!second) {
-        return {
-          handled: true,
-          reply: `⚠️ This deletes every message, lead, booking, order and note for +${first}.\n\nIf that is what you want, type it twice:\n.forget ${first} ${first}`,
-        };
-      }
-      if (first !== second) {
-        return { handled: true, reply: `The two numbers do not match (+${first} ≠ +${second}). Nothing was deleted.` };
-      }
-
+      // Keep the previous two-identical-numbers form for existing operators;
+      // reject mismatches, junk, multiple targets and incomplete numbers.
+      const repeated = args.length === 2 && phone(args[0]) && phone(args[1]);
+      if (repeated && phone(args[0]) !== phone(args[1])) return {handled:true, reply:'The two numbers do not match. Nothing was deleted.'};
+      const first = phone(repeated ? args[0] : arg);
+      if (!first) return {handled:true, reply:'Usage: .forget <one phone number with country code>. Nothing was deleted.'};
       const result = forgetContact(first, { reason: 'owner_forget' });
       if (!result.ok) {
         const why = result.reason === 'owner_number' ? "That is your own number. It is not going to delete you." : `Could not delete: ${result.reason}`;

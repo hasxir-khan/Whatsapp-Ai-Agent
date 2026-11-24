@@ -1,3 +1,6 @@
+import { guardsCustomerWire, atCustomerWire, assertMaySend, customerPayload } from '../services/replyDelivery.js';
+import { phone, responseDenial, recordManual, respondPolicy } from '../services/respond.js';
+import { staff } from '../services/customerTest.js';
 import { noteAccepted } from '../services/traffic.js';
 // src/transport/cloud.js
 // WhatsApp Cloud API (Meta's official endpoint), behind the same interface.
@@ -143,6 +146,7 @@ export function normalizeCloudMessage(message = {}, { pushName = null } = {}) {
 }
 
 export class CloudTransport extends Transport {
+  [guardsCustomerWire] = true;
   constructor({
     slug = config.tenant.slug,
     phoneId = config.cloud.phoneId,
@@ -251,6 +255,30 @@ export class CloudTransport extends Transport {
       return { status: 400, body: 'invalid JSON' };
     }
 
+    // Only a signed webhook for THIS Cloud phone-id identifies its real number.
+    for (const entry of body.entry || [])
+      for (const change of entry.changes || []) {
+        const meta = change.value?.metadata;
+        const n = phone(meta?.display_phone_number);
+        if (!this.phoneId || meta?.phone_number_id !== this.phoneId) continue;
+        if (n) db.setSetting('cloud_connected_phone', { phoneId: this.phoneId, number: n });
+        // Coexistence: a human typed in the WhatsApp Business app. This is
+        // neither an inbound customer turn nor a delivery status. Keep only
+        // the contact and signed timestamp; webhook retries must not extend it.
+        if (change.field === 'smb_message_echoes')
+          for (const echo of change.value.message_echoes || []) {
+            const target = phone(echo.to),
+              at = Number(echo.timestamp) * 1000;
+            if (
+              target &&
+              target !== n &&
+              Number.isFinite(at) &&
+              at > this.now() - respondPolicy().ownerSilenceHours * 3600000 &&
+              !this.sentByWorker(echo.id)
+            )
+              recordManual(target, numberToJid(target), Math.min(at, this.now()));
+          }
+      }
     const { messages, statuses } = this.parseWebhook(body);
 
     for (const status of statuses) this.applyStatus(status);
@@ -282,6 +310,10 @@ export class CloudTransport extends Transport {
     };
   }
 
+  sentByWorker(id) {
+    return !!id && !!db.get("SELECT 1 FROM cloud_messages WHERE wa_id=? AND kind IS NOT NULL AND kind!='inbound'", [id]);
+  }
+
   /** Pull messages and statuses out of a Meta webhook body. */
   parseWebhook(body = {}) {
     const messages = [];
@@ -290,11 +322,12 @@ export class CloudTransport extends Transport {
     for (const entry of body.entry || []) {
       for (const change of entry.changes || []) {
         const value = change.value || {};
+        if (value.metadata?.phone_number_id && this.phoneId && value.metadata.phone_number_id !== this.phoneId) continue;
         const pushName = value.contacts?.[0]?.profile?.name || null;
 
         for (const raw of value.messages || []) {
           const incoming = normalizeCloudMessage(raw, { pushName });
-          if (!incoming.number || db.isForgotten(incoming.number)) continue;
+          if (!incoming.number || db.isForgotten(incoming.number) || (!staff(incoming.number) && responseDenial(incoming.number, this.now()))) continue;
 
           // The customer wrote to us: the 24-hour window is open again, so
           // anything we had to hold for them can go out.
@@ -377,11 +410,12 @@ export class CloudTransport extends Transport {
   }
 
   async send(jid, payload = {}) {
+    assertMaySend(jid);
     const number = jidToNumber(jid);
     if (!number) throw new TransportError(`cloud: no phone number in "${jid}"`, { code: 'bad_jid', permanent: true });
 
     if (isPrivateMedia() && !this.windowOpen(number)) throw new TransportError('outside_window', { permanent: true });
-    const message = await this.toCloudMessage(number, payload);
+    const message = await this.toCloudMessage(number, customerPayload(jid,payload));
 
     if (this.windowOpen(number)) {
       return this.postMessage(number, message, { kind: payloadKind(payload) });
@@ -447,10 +481,11 @@ export class CloudTransport extends Transport {
     }
 
     const kind = payloadKind(payload);
-    const row = db.holdOutbox(jid, payload, {
+    const row = await atCustomerWire(jid, () => db.holdOutbox(jid, payload, {
       kind,
       error: 'outside the 24-hour window — waiting for the customer to write',
-    });
+    }));
+    if (row?.blocked) return row;
     db.logEvent('cloud_held', number, { kind, outbox: row?.id });
 
     await this.warn(
@@ -519,7 +554,9 @@ export class CloudTransport extends Transport {
       res = await doFetch(url, { method, headers, signal: signal || (isPrivateMedia() ? AbortSignal.timeout(config.media.timeoutMs) : undefined), body: raw || (body ? JSON.stringify(body) : undefined) });
     } catch (err) {
       // Network trouble is retryable — the outbox will pick it up.
-      throw new TransportError(`cloud: network error (${err.message})`, { code: 'network', status: 503 });
+      const failure = new TransportError(`cloud: network error (${err.message})`, { code: 'network', status: 503 });
+      failure.deliveryUnknown = method === 'POST' && body?.messaging_product === 'whatsapp' && /\/messages$/.test(path) && !/ENOTFOUND|EAI_AGAIN|ECONNREFUSED/i.test(err.cause?.code || err.message);
+      throw failure;
     }
 
     const text = responseLimit ? (await boundedMedia(res.body, responseLimit)).toString('utf8') : await res.text();
@@ -553,10 +590,13 @@ export class CloudTransport extends Transport {
   }
 
   async postMessage(number, message, { kind = 'text' } = {}) {
-    const data = await this.graph(`${this.phoneId}/messages`, {
-      method: 'POST',
-      body: { messaging_product: 'whatsapp', recipient_type: 'individual', to: number, ...message },
-    });
+    const data = await atCustomerWire(numberToJid(number), () =>
+      this.graph(`${this.phoneId}/messages`, {
+        method: 'POST',
+        body: { messaging_product: 'whatsapp', recipient_type: 'individual', to: number, ...message },
+      })
+    );
+    if (data?.blocked) return data;
 
     const id = data?.messages?.[0]?.id || null;
     if (id) db.cloudTrack({ waId: id, tenant: this.slug, number, kind });

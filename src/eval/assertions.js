@@ -185,26 +185,21 @@ export function evaluate({ scenario, run, mode = 'deterministic' }) {
   // ── one customer message, one reply ───────────────────────
   // The batch pipeline has many senders; a customer must never get two answers
   // to one message, and two answers must never be glued into one bubble.
-  // Counted in logical replies (one per batch), not bubbles: an answer split
-  // over three bubbles on a phone is still one answer.
-  const batchesOf = (turn) => {
-    const t = (run.turns || []).find((x) => x.index === turn);
-    if (t && Number.isFinite(t.batches)) return t.batches;
-    return replies.filter((r) => r.turn === turn).length;
-  };
+  // Count the payloads the customer transport actually received, not calls to say().
+  const messagesOf = turn => replies.filter(r => r.turn === turn).length;
   const turnsWithReplies = [...new Set(replies.map((r) => r.turn))];
   if (a.oneReplyPerTurn !== false) {
     const multi = [];
     let total = 0;
     for (const turn of turnsWithReplies) {
-      const n = batchesOf(turn);
+      const n = messagesOf(turn);
       total += n;
       if (n > 1) multi.push(`turn ${turn}: ${n} separate replies`);
     }
     checks.push(failIfAny('one_reply', multi, { okDetail: `${total} repl${total === 1 ? 'y' : 'ies'}, one per message` }));
   }
   if (a.maxReplies !== undefined) {
-    const total = turnsWithReplies.reduce((n, turn) => n + batchesOf(turn), 0);
+    const total = turnsWithReplies.reduce((n, turn) => n + messagesOf(turn), 0);
     checks.push(
       failIfAny('max_replies', total > Number(a.maxReplies) ? [`${total} replies > ${a.maxReplies}`] : [], {
         okDetail: `${total} ≤ ${a.maxReplies}`,

@@ -324,7 +324,7 @@ test('uploads are limited by type and by size', () => {
   const big = admin.saveUpload('csrf-co', { name: 'big.txt', buffer: Buffer.alloc(admin.UPLOAD_MAX_BYTES + 1, 65) });
   assert.equal(big.ok, false);
   assert.equal(big.reason, 'too_large');
-  assert.equal(admin.UPLOAD_MAX_BYTES, 5 * 1024 * 1024);
+  assert.equal(admin.UPLOAD_MAX_BYTES, 4 * 1024 * 1024);
 
   const empty = admin.saveUpload('csrf-co', { name: 'empty.txt', buffer: Buffer.alloc(0) });
   assert.equal(empty.ok, false);

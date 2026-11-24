@@ -84,6 +84,15 @@ export function markSessionConnected(dir = config.paths.sessions, { at = new Dat
   }
 }
 
+// The successful link marker names the actual account, not a requested
+// pairing number. Do not interpret a LID or a device suffix as phone digits.
+export function linkedPhone(dir = config.paths.sessions) {
+  try {
+    const { user } = JSON.parse(fs.readFileSync(markerPath(dir), 'utf8'));
+    return /^(\d+)(?::\d+)?@s\.whatsapp\.net$/.exec(user)?.[1] || null;
+  } catch { return null; }
+}
+
 export function sessionConnectedAt(dir = config.paths.sessions) {
   try {
     const parsed = JSON.parse(fs.readFileSync(markerPath(dir), 'utf8'));

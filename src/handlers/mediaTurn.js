@@ -7,7 +7,7 @@ import { config } from '../config/env.js';
 import * as db from '../utils/db.js';
 import { transcribe } from '../services/transcription.js';
 import { inspectClip, clipHandoff, summarizeClip } from '../services/video.js';
-import { allowedSpeech, chooseVoiceLanguage, matchesVoiceLanguage, noteVoiceVote } from '../services/voicePolicy.js';
+import { chooseVoiceLanguage, matchesVoiceLanguage, noteVoiceVote } from '../services/voicePolicy.js';
 import { clipConfirmation, visibleDetail } from '../services/documents.js';
 import { detectOptIn, detectOptOut, recordOptIn, recordOptOut } from '../services/growth.js';
 import { isDeletionRequest, requestDeletion, privacyEnabled } from '../services/privacy.js';
@@ -25,7 +25,8 @@ import { getDossier } from '../services/memory.js';
 import { generateReply, needsOwner } from '../core/brain.js';
 import { guardReply, unsupportedPromise } from '../core/replyGuard.js';
 import { trimReply } from '../core/brevity.js';
-import { startMediaHolding, replyTiming } from '../core/timing.js';
+import { needsReadableReply } from '../core/humanizer.js';
+import { responseDenial } from '../services/respond.js';
 import { ownerIsActive } from '../core/humanTouch.js';
 
 const isVoice = (msg) => ['voice', 'audio'].includes(msg.kind);
@@ -112,7 +113,6 @@ export function resumeDeferredMedia({ sock, jid, number, contact, noteSent }) {
 
 export async function handleMediaTurn({ sock, jid, number, items, contact, ctx, channel, noteSent }, adapters = {}) {
   const inputs = items.slice(0, 5).map((i) => i.incoming);
-  const hasClip = inputs.some(protectedVideo);
   const written = inputs
     .map((i) => (i.kind === 'text' ? i.text : i.caption || ''))
     .filter(Boolean)
@@ -137,7 +137,7 @@ export async function handleMediaTurn({ sock, jid, number, items, contact, ctx, 
   const gate = adapters.gate || providerGate();
   const sendOwner = (text) => tell(sock, config.owner.jid, { text }, noteSent);
   const permitted = () =>
-    !ownerIsActive(number, { since: ctx.receivedAt, includePause: true }) &&
+    !responseDenial(number, ctx.clock?.() ?? Date.now()) && !ownerIsActive(number, { since: ctx.receivedAt, includePause: true }) &&
     (lineKey === 'stop' || !db.isOptedOut(number));
   // A customer can have sent a clip plus a separate note. Interpret the
   // protected items, but produce just one logical reply to the batch.
@@ -147,20 +147,9 @@ export async function handleMediaTurn({ sock, jid, number, items, contact, ctx, 
       await sendOwner('Media reply held: configure at least one supported business language.').catch(() => {});
       return;
     }
-    const finishHolding = hasClip
-      ? startMediaHolding({
-          receivedAt: ctx.receivedAt,
-          timing: replyTiming(),
-          send: async () => {
-            // No reliable language yet in a new multilingual voice-only chat.
-            const uncertain = policy.clarify && !policy.established && allowedSpeech(business()).length > 1;
-            const line = uncertain ? '⏳' : await mediaLine('holding', policy);
-            if (line && permitted()) await tell(sock, jid, { text: line }, noteSent);
-          },
-        })
-      : async () => {};
     try {
       for (const msg of inputs) {
+        if (!permitted()) return;
         const download = (opts) => sock.getMedia(msg, opts);
         if (protectedVideo(msg)) {
           const next = await inspectClip(
@@ -197,6 +186,7 @@ export async function handleMediaTurn({ sock, jid, number, items, contact, ctx, 
           }
         }
       }
+      if (!permitted()) return;
       speech ||= clip?.speech;
       policy = decide(speech || {});
       bindVoiceNotice(number, policy);
@@ -291,13 +281,11 @@ export async function handleMediaTurn({ sock, jid, number, items, contact, ctx, 
       }
       const mode = db.getSetting('tts_mode', config.tts.mode);
       let voice = null;
-      if (
-        voiceIn &&
-        shouldSpeak({ mode, clientSentVoice: true })
-      ) {
-        const spoken = await mediaSpeechText(speechTextFor(reply), lineKey, policy);
-        if (spoken)
-          voice = await buildVoiceNote(speechTextFor(spoken), {
+      if (voiceIn && !needsReadableReply(jid, reply) && shouldSpeak({ mode, clientSentVoice: true })) {
+        const full = speechTextFor(reply, { wholeOnly: true });
+        const spoken = full && (await mediaSpeechText(full, lineKey, policy));
+        if (spoken && speechTextFor(spoken, { wholeOnly: true }))
+          voice = await buildVoiceNote(spoken, {
             policy,
             langInfo: policy,
             gate,
@@ -305,13 +293,11 @@ export async function handleMediaTurn({ sock, jid, number, items, contact, ctx, 
             providers: adapters.tts,
           }).catch(() => null);
       }
-      await finishHolding();
       if (!permitted()) return;
       const sent = await channel.say(reply, {
         incomingText: '',
         voice,
-        companionText: true,
-        holdingManaged: true,
+        verbatim: true,
         shouldSend: permitted,
       });
       noteSent((Array.isArray(sent) ? sent : [sent]).map((m) => m?.key?.id));
@@ -334,7 +320,6 @@ export async function handleMediaTurn({ sock, jid, number, items, contact, ctx, 
         if (!(Date.parse(db.getContact(number)?.bot_paused_until) >= until))
           db.setContactPaused(number, new Date(until).toISOString());
       }
-      await finishHolding();
     }
   });
 }

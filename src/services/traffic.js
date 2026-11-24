@@ -1,7 +1,9 @@
+import { createHash } from 'node:crypto';
 // Traffic != stored memory, model calls, batches, attempted sends or delivery receipts.
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { config, normalizePhone } from '../config/env.js';
 import { get, getDB, getSetting, setSetting, logEvent } from '../utils/db.js';
+import { isManualSend } from './respond.js';
 import { staff } from './customerTest.js';
 const context = new AsyncLocalStorage();
 export const asTestCustomer = (number, fn) => context.run(number, fn);
@@ -14,6 +16,13 @@ export function noteSent(values = []) {
       if (ids.size > 4000) ids.delete(ids.values().next().value);
     }
 }
+const hashId = id => createHash('sha256').update(String(id)).digest('hex');
+// Accepted audio/media may have no retryable payload. Remember just the id
+// hash so its later own-device echo is not mistaken for a human after restart.
+export function rememberWireId(number,id) {
+  if (number && id && getDB() && !knownWireId(number,id)) logEvent('worker_wire_id', number, hashId(id));
+}
+export const knownWireId = (number,id) => !!id && !!get("SELECT 1 FROM events WHERE type='worker_wire_id' AND number=? AND detail=? LIMIT 1", [number,hashId(id)]);
 export const seenSendId = (id) => ids.has(id);
 const key = (jid, id) => `${jid}:${id}`;
 export const ownEcho = (jid, id) => !!id && sent.has(key(jid, id));
@@ -45,6 +54,7 @@ export function noteAccepted(jid, payload, result) {
   if (!/@(?:s\.whatsapp\.net|lid)$/.test(jid) || !getDB()) return;
   try {
     const n = get('SELECT number FROM contacts WHERE jid=?', [jid])?.number || jid.split('@')[0];
+    if (isManualSend(n)) return;
     if (staff(n) && context.getStore() !== n) return;
     const kind = typeof payload === 'string' ? payload : [...kinds].find((k) => payload?.[k]);
     traffic('traffic_out', n, kind);

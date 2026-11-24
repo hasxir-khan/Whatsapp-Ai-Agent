@@ -741,7 +741,7 @@ export async function handleAdminRoute(req, res, url) {
   const mutating = method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE';
   let body = null;
   if (mutating) {
-    const limit = pathname.endsWith('/knowledge') ? UPLOAD_MAX_BYTES + 64 * 1024 : 64 * 1024;
+    const limit = pathname.endsWith('/knowledge') ? Math.ceil(UPLOAD_MAX_BYTES / 3) * 4 + 2048 : 64 * 1024;
     body = await readJsonBody(req, limit);
     if (!csrfOk(req, auth, body)) {
       audit('csrf_rejected', { ip, detail: pathname, ok: false });
@@ -960,7 +960,9 @@ export async function handleAdminRoute(req, res, url) {
     if (!limit.ok) return respond(429, { error: 'rate_limited', retryAfter: limit.retryAfter });
     let buffer;
     try {
-      buffer = Buffer.from(String(body?.contentBase64 || ''), 'base64');
+      const encoded = String(body?.contentBase64 || '');
+      if (encoded.length > Math.ceil(UPLOAD_MAX_BYTES / 3) * 4) return respond(413, {error:'too_large'});
+      buffer = Buffer.from(encoded, 'base64');
     } catch {
       return respond(400, { error: 'bad_base64' });
     }

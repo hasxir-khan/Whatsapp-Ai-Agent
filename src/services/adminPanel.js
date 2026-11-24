@@ -1,3 +1,4 @@
+import { DOCUMENT_BYTES } from '../config/documentBudget.js';
 import { readConfigJson } from '../config/json.js';
 // src/services/adminPanel.js
 // Phase 4 Part 3 — a control panel for every tenant, and the rules that keep it
@@ -42,7 +43,7 @@ const UPLOAD_TYPES = {
   jpeg: 'image/jpeg',
 };
 
-export const UPLOAD_MAX_BYTES = 5 * 1024 * 1024;
+export const UPLOAD_MAX_BYTES = DOCUMENT_BYTES;
 const MAX_UPLOAD_EXTENSIONS = Object.keys(UPLOAD_TYPES);
 
 // ── the switch ───────────────────────────────────────────────

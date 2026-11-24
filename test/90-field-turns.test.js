@@ -33,7 +33,7 @@ const { hasFfmpeg } = await import('../src/services/ffmpeg.js');
 const { ttsBreaker } = await import('../src/services/tts.js');
 const { sendReliable, flushOutbox } = await import('../src/services/outbox.js');
 const { accuracyReport, accuracySection } = await import('../src/services/accuracy.js');
-const { CHAT_DOC_BYTES } = await import('../src/services/documents.js');
+const { DOCUMENT_BYTES } = await import('../src/services/documentLimits.js');
 const original = globalThis.fetch;
 let seq = 0,
   modelCalls = 0,
@@ -241,7 +241,7 @@ test('7: 23 MiB / 100 pages, compact 100 pages and dog photo redirect before sum
     small.subarray(pivot),
   ]);
   sock.getMedia = async (_incoming, opts) => {
-    assert.equal(opts.maxBytes, CHAT_DOC_BYTES);
+    assert.equal(opts.maxBytes, DOCUMENT_BYTES);
     return { buffer: file, mimetype: 'application/pdf' };
   };
   for (const bytes of [big, small]) {
@@ -298,14 +298,13 @@ test('7: 23 MiB / 100 pages, compact 100 pages and dog photo redirect before sum
   const { ingestFile } = await import('../src/services/knowledge.js');
   const ownerFile = root + '/reading.pdf';
   fs.writeFileSync(ownerFile, big);
-  const imported = await ingestFile(ownerFile);
-  assert.ok(imported.chunks > 0);
-  assert.ok(
-    db.get("SELECT 1 FROM knowledge WHERE source=? AND text LIKE '%Astronomy chapter 100%'", [imported.source]),
-  );
+  await assert.rejects(ingestFile(ownerFile), /byte_limit/);
+  fs.writeFileSync(ownerFile, small);
+  await assert.rejects(ingestFile(ownerFile), /page_limit/);
+  assert.equal(db.get("SELECT 1 FROM knowledge WHERE source='file:reading.pdf'"), null);
   sock.getMedia = async () => ({ buffer: file, mimetype: 'application/pdf' });
   file = await book(1);
-  await turn(sock, n, { kind: 'document', fileName: 'small.pdf' });
+  await turn(sock, n, { kind: 'document', fileName: 'cake-order.pdf', caption:'Birthday cake order', text:'Birthday cake order' });
   assert.match(texts(sock, n).at(-1), /Fixture Bakery/);
   assert.equal(modelCalls, 0, 'an unrelated one-page file is not summarized either');
   file = await book(1, 'Birthday cake order');
@@ -326,20 +325,20 @@ test('8: separate actual ingress, accepted replies, manual replies and pause tra
   for (const text of ['I can help.', 'What size?']) await incoming(sock, n, { text, fromMe: true });
   await incoming(sock, n, { text: 'A large cake please.' });
   const held = { sendMessage: async () => ({ held: true, queued: true }) };
-  await sendReliable(held, jid(n), { text: 'held' });
+  await sendReliable(held, jid('447700900154'), { text: 'held' });
   await sendReliable(
     {
       sendMessage: async () => {
         throw Error('network offline');
       },
     },
-    jid(n),
+    jid('447700900154'),
     { text: 'retry' },
   );
   const r = () => accuracyReport({ days: 1 });
   assert.deepEqual(
     [r().traffic.inbound, r().traffic.outbound, r().traffic.manual, r().traffic.paused],
-    [2, 1, 2, 1],
+    [1, 1, 2, 0], // the protected inbound never enters traffic or memory
   );
   await flushOutbox(sock);
   assert.equal(r().traffic.outbound, 2);

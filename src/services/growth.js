@@ -1,3 +1,4 @@
+import { outboundDenial } from './respond.js';
 import { sendWithDisclosure } from './firstReplyDisclosure.js';
 import { period } from './reportCalendar.js';
 // src/services/growth.js
@@ -152,6 +153,7 @@ export function canSendProactively(number, { now = new Date(), agent = 'growth',
   if (!number) return { ok: false, reason: 'no_number' };
   if (isOptedOut(number)) return { ok: false, reason: 'opted_out' };
 
+  if (outboundDenial(`${number}@s.whatsapp.net`, {now})) return {ok:false, reason:'contact_protected'};
   if (inQuietHours(now)) return { ok: false, reason: 'quiet_hours', detail: quietWindowLabel() };
 
   // The 1-per-24h cap exists to stop us pestering leads. A reminder for an
@@ -200,6 +202,7 @@ export async function sendProactively({
 } = {}) {
   if (!number || !text) return { sent: false, reason: 'bad_request' };
 
+  if (outboundDenial(`${number}@s.whatsapp.net`, {now})) return {sent:false, reason:'contact_protected'};
   const transportKind = transport?.kind || config.transport;
 
   // The Cloud API rule is part of the safety layer too: outside the 24-hour

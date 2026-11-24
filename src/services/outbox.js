@@ -1,3 +1,5 @@
+import { contactNumber } from './respond.js';
+import { assertMaySend, atCustomerWire, withReplyTurn, customerPayload } from './replyDelivery.js';
 // src/services/outbox.js
 // Never lose a reply to a bad connection.
 //
@@ -54,6 +56,7 @@ const kindOf = (payload = {}) => {
  * `{ queued: true }` when the payload was stored for later.
  */
 export async function sendReliable(sock, jid, payload) {
+  assertMaySend(jid);
   if (config.dryRun) {
     return sendWithDisclosure(sock, jid, payload);
   }
@@ -61,18 +64,37 @@ export async function sendReliable(sock, jid, payload) {
   try {
     return await sendWithDisclosure(sock, jid, payload);
   } catch (err) {
+    if (err.code === 'customer_reply_uncertain' || err.code === 'contact_protected') throw err;
     if (isPrivateMedia()) throw new Error('private_media_send_failed');
     if (!isRetryable(err)) throw err;
 
-    const row = enqueueOutbox(jid, payload, { kind: kindOf(payload), error: err.message });
-    logEvent('outbox_queued', jid.split('@')[0], { kind: kindOf(payload), error: String(err.message).slice(0, 120) });
+    assertMaySend(jid);
+    const row = await atCustomerWire(jid, () =>
+      enqueueOutbox(jid, customerPayload(jid, payload), { kind: kindOf(payload), error: err.message })
+    );
+    if (row?.blocked) return row;
+    logEvent('outbox_queued', jid.split('@')[0], {
+      kind: kindOf(payload),
+      error: String(err.message).slice(0, 120),
+    });
     console.log(`📥 Not sent (${err.message.slice(0, 40)}) — queued for retry`);
     return { queued: true, id: row?.id };
   }
 }
 
 /** Try to deliver everything pending. Safe to call repeatedly. */
-export async function flushOutbox(sock, { limit = 25 } = {}) {
+let flushing = false;
+export async function flushOutbox(sock, options = {}) {
+  if (flushing) return { sent: 0, failed: 0, pending: outboxStats().pending };
+  flushing = true;
+  try {
+    return await flushRows(sock, options);
+  } finally {
+    flushing = false;
+  }
+}
+
+async function flushRows(sock, { limit = 25 } = {}) {
   if (!sock) return { sent: 0, failed: 0, pending: 0 };
 
   const rows = dueOutbox(limit);
@@ -102,7 +124,20 @@ export async function flushOutbox(sock, { limit = 25 } = {}) {
     }
 
     try {
-      await sendWithDisclosure(sock, row.jid, payload);
+      assertMaySend(row.jid);
+      const result = await withReplyTurn(
+        { number: contactNumber(row.jid), jid: row.jid, ids: [`outbox:${row.id}`] },
+        () => sendWithDisclosure(sock, row.jid, payload)
+      );
+      if (result?.blocked) {
+        // A prior flush reserved this very row (e.g. a crash after posting).
+        updateOutbox(row.id, { status: 'uncertain', error: 'previously submitted' });
+        continue;
+      }
+      if (result?.held || result?.queued) {
+        updateOutbox(row.id, { status: 'replaced' }); // Cloud created its own held row
+        continue;
+      }
       updateOutbox(row.id, { status: 'sent' });
       sent += 1;
     } catch (err) {

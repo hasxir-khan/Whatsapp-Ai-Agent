@@ -65,8 +65,8 @@ export function saveAssistantTurn(number, content, kind = 'text', meta = null) {
   saveMessage(number, 'assistant', content, kind, meta);
 }
 
-export function saveOwnerTurn(number, content) {
-  saveMessage(number, 'owner', content, 'text');
+export function saveOwnerTurn(number, content, now) {
+  saveMessage(number, 'owner', content, 'text', null, now);
 }
 
 /** Everything the AI needs to know about this person right now. */

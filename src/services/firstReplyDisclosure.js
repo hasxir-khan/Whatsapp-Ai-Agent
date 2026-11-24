@@ -1,3 +1,4 @@
+import { wireTransport, customerPayload } from './replyDelivery.js';
 import { accepted, noteAccepted } from './traffic.js';
 // A property of a new contact, not the prompt or the message history (which
 // may be pruned). The notice goes on the wire AFTER humanizer polishing and in
@@ -31,22 +32,22 @@ export function bindVoiceNotice(number, policy) {
 const originals = new WeakMap();
 export const originalBeforeNotice = (p) => originals.get(p);
 const pending = new Map();
+export const needsTextNotice = (jid) =>
+  enabled() && !!get('SELECT 1 FROM contacts WHERE jid=? AND ai_notice_language IS NOT NULL', [jid]);
 export async function sendWithDisclosure(sock, jid, payload) {
-  const send = async p => {
-    const result = await sock.sendMessage(jid, p);
+  payload = customerPayload(jid, payload);
+  const send = async (p) => {
+    const result = await wireTransport(sock).sendMessage(jid, p);
     noteAccepted(jid, p, result); // also covers raw sockets; native transports are idempotent by wire id
     return result;
   };
-  if (
-    !enabled() ||
-    !(payload?.text || payload?.audio || payload?.image || payload?.video || payload?.document)
-  )
+  if (!enabled() || !(payload?.text || payload?.audio || payload?.image || payload?.video || payload?.document))
     return send(payload);
   // Only the private customer JID stamped at inbound contact creation is eligible.
   const row = () =>
     get(
       'SELECT number,ai_notice_language AS lang FROM contacts WHERE jid=? AND ai_notice_language IS NOT NULL LIMIT 1',
-      [jid],
+      [jid]
     );
   if (!row()) return send(payload);
   const prev = pending.get(jid) || Promise.resolve();
@@ -56,25 +57,31 @@ export async function sendWithDisclosure(sock, jid, payload) {
       const r = row();
       if (!r) return send(payload);
       const voice = r.lang.startsWith('voice:') && r.lang.slice(6);
-      const guessed = voice || (Object.hasOwn(lines,r.lang) ? r.lang : detectLanguage(payload.text || payload.caption || '').code);
+      const guessed =
+        voice ||
+        (Object.hasOwn(lines, r.lang) ? r.lang : detectLanguage(payload.text || payload.caption || '').code);
       const lang = voice || (Object.hasOwn(lines, guessed) ? guessed : 'en');
       let intro = lines[lang];
       if (!intro && voice) {
         const { mediaLine } = await import('./mediaReplies.js');
-        intro = await mediaLine('introduction', {...languageInfo(lang), language:lang});
+        intro = await mediaLine('introduction', { ...languageInfo(lang), language: lang });
         if (!intro) throw Error('first_notice_translation_unavailable');
       }
       const ownerNote = config.owner.profile.bot.firstReplyNote?.[lang];
       const line =
-        intro +
-        (typeof ownerNote === 'string' && ownerNote.trim() ? ' ' + ownerNote.trim().slice(0, 120) : '');
-      const field = payload.text ? 'text' : payload.caption ? 'caption' : null;
-      const first = field ? { ...payload, [field]: line + '\n\n' + payload[field] } : { text: line };
+        intro + (typeof ownerNote === 'string' && ownerNote.trim() ? ' ' + ownerNote.trim().slice(0, 120) : '');
+      const field = payload.text
+        ? 'text'
+        : payload.image || payload.video || payload.document
+          ? 'caption'
+          : null;
+      if (!field) throw Error('first_notice_requires_text');
+      const first = { ...payload, [field]: [line, payload[field]].filter(Boolean).join('\n\n') };
       if (sock.kind === 'cloud') originals.set(first, payload);
       const result = await send(first);
       if (!accepted(result)) return result;
       run('UPDATE contacts SET ai_notice_language=NULL WHERE number=?', [r.number]);
-      return field ? result : send(payload);
+      return result;
     });
   pending.set(jid, turn);
   try {

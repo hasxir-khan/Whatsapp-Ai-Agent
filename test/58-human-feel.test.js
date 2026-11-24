@@ -181,7 +181,7 @@ test('timing: read receipt comes before typing, and typing outlasts a slow provi
       seen.push(Object.keys(sock).length && state);
     },
   };
-  const session = timing.createTypingSession(sock, 'x@s.whatsapp.net', { timing: timing.replyTiming() });
+  const session = timing.createTypingSession(sock, '447700900444@s.whatsapp.net', { timing: timing.replyTiming() });
   // Since the typing fix, a session says "available" to this chat before it
   // starts composing: a device that never announced itself is one WhatsApp may
   // not draw a bubble for. TYPING_GO_ONLINE=0 restores composing-first.
@@ -246,7 +246,7 @@ test('typing: read → composing → paused → message, in that order', async (
   realTiming();
 });
 
-test('typing: a long answer becomes a few short bubbles, with a pause between them', async () => {
+test('typing: a long answer stays together in one customer message', async () => {
   fastTiming();
   const log = [];
   const sock = {
@@ -265,9 +265,10 @@ test('typing: a long answer becomes a few short bubbles, with a pause between th
     'We build websites for small businesses in Pakistan. A typical project starts with a scope call, then design, then development. ' +
     'Most sites are live in three to four weeks. We also handle hosting and maintenance afterwards, so you are not stuck. ' +
     'If that sounds right, tell me a bit about your business and I will send a plan.';
-  await humanizer.sendHuman(sock, 'x@s.whatsapp.net', long, { chat: 'x', receivedAt: Date.now() });
+  await humanizer.sendHuman(sock, '447700900444@s.whatsapp.net', long, { chat: 'x', receivedAt: Date.now() });
   const bubbles = log.filter((x) => x.startsWith('text:')).length;
-  assert.ok(bubbles >= 2 && bubbles <= 3, `a long answer becomes 2–3 bubbles (saw ${bubbles})`);
+  assert.equal(bubbles, 1);
+  assert.equal(sock.sent[0].payload.text, long);
   assert.ok(log.filter((x) => x === 'composing').length >= bubbles, 'typing runs before every bubble');
   realTiming();
 });
@@ -285,7 +286,7 @@ test('typing: a failing send never leaves "typing…" on screen', async () => {
     },
     can: () => true,
   };
-  await assert.rejects(() => humanizer.sendHuman(broken, 'x@s.whatsapp.net', 'hello there', { chat: 'x', receivedAt: Date.now() }));
+  await assert.rejects(() => humanizer.sendHuman(broken, '447700900444@s.whatsapp.net', 'hello there', { chat: 'x', receivedAt: Date.now() }));
   assert.equal(presence.at(-1), 'paused');
   assert.ok(!presence.slice(-1).includes('composing'));
   realTiming();
@@ -437,7 +438,7 @@ test('voice: if the voice note fails, the same words still arrive as text', asyn
     can: () => true,
   };
   const voice = { buffer: Buffer.from('x'), payload: { audio: Buffer.from('x'), mimetype: 'audio/ogg', ptt: true } };
-  await humanizer.sendHuman(sock, 'x@s.whatsapp.net', 'Delivery is 30 minutes.', { chat: 'x', voice, receivedAt: Date.now() });
+  await humanizer.sendHuman(sock, '447700900444@s.whatsapp.net', 'Delivery is 30 minutes.', { chat: 'x', voice, receivedAt: Date.now() });
   assert.equal(sock.sent.filter((m) => m.payload?.text).length, 1, 'the text fallback went out');
   assert.equal(sock.presence.at(-1), 'paused');
   realTiming();
@@ -457,10 +458,10 @@ test('voice: a price quote is never voice-only', async () => {
   };
   const quote = 'Website 60,000 se 180,000 tak. Ecommerce 120,000 se 350,000 tak.';
   const voice = { buffer: Buffer.from('x'), payload: { audio: Buffer.from('x'), mimetype: 'audio/ogg', ptt: true } };
-  await humanizer.sendHuman(sock, 'x@s.whatsapp.net', quote, { chat: 'x', voice, receivedAt: Date.now() });
+  await humanizer.sendHuman(sock, '447700900444@s.whatsapp.net', quote, { chat: 'x', voice, receivedAt: Date.now() });
   const texts = sock.sent.filter((m) => m.payload?.text).map((m) => m.payload.text).join(' ');
   assert.match(texts, /60,000/, 'the numbers must be readable');
-  assert.ok(sock.sent.some((m) => m.payload?.audio), 'and the voice note still goes too');
+  assert.equal(sock.sent.length, 1, 'the readable quote is the only payload');
   realTiming();
 });
 
@@ -558,7 +559,7 @@ test('flags off: REPLY_TIMING=false restores the single-delay send', async () =>
     },
   };
   const started = Date.now();
-  await humanizer.sendHuman(sock, 'x@s.whatsapp.net', 'One short line.', { chat: 'x' });
+  await humanizer.sendHuman(sock, '447700900444@s.whatsapp.net', 'One short line.', { chat: 'x' });
   const elapsed = Date.now() - started;
   assert.equal(sock.sent.length, 1);
   assert.deepEqual(presence.filter((p) => p === 'composing').length >= 1, true);

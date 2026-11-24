@@ -163,9 +163,14 @@ test('owner first-contact disclosure is localized, prepended after polishing and
     assert.equal(db.getContact(n).ai_notice_language, null);
   }
   const audio = add('105', 'hello');
-  await sendWithDisclosure(sock, audio.jid, { audio: Buffer.from('fake') });
-  assert.match(sent.at(-2).text, /AI assistant/);
-  assert.ok(sent.at(-1).audio);
+  const before = sent.length;
+  await assert.rejects(sendWithDisclosure(sock, audio.jid, {audio:Buffer.from('fake')}), /first_notice_requires_text/);
+  assert.equal(sent.length, before, 'never send an introduction followed by a second payload');
+  const { sendHuman } = await import('../../src/core/humanizer.js');
+  await sendHuman(sock, audio.jid, 'Our shop is open.', {voice:{payload:{audio:Buffer.from('fake')}}});
+  assert.equal(sent.length, before + 1);
+  assert.match(sent.at(-1).text, /AI assistant[\s\S]+Our shop is open/);
+  assert.ok(!sent.at(-1).audio);
   config.owner.profile.bot.firstReplyDisclosure = false;
   assert.match(honestBotAnswer('en'), /assistant|AI|bot/i);
 });

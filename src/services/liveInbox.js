@@ -13,7 +13,9 @@
 //   • everything degrades honestly. No transport in this process means the
 //     reply is refused with a reason, not silently dropped.
 
-import { config } from '../config/env.js';
+import { recordManual, sendAsOwner, rosterDenial, respondPolicy, manualSilenceUntil } from './respond.js';
+import { noteSent, traffic } from './traffic.js';
+import { config, normalizePhone } from '../config/env.js';
 import { featureOn, business } from './profile.js';
 import { agentsEnabled, listAgents } from './agents.js';
 import {
@@ -32,9 +34,9 @@ function iso(d = new Date()) {
   return d.toISOString();
 }
 
-function pausedNow(contact, now = new Date()) {
-  const until = Date.parse(contact?.bot_paused_until || '');
-  return Number.isFinite(until) && until > now.getTime();
+function pausedUntil(contact, now = new Date()) {
+  const until = Math.max(Date.parse(contact.bot_paused_until) || 0, manualSilenceUntil(contact) || 0);
+  return until > +now ? new Date(until).toISOString() : null;
 }
 
 /**
@@ -45,7 +47,7 @@ function pausedNow(contact, now = new Date()) {
 export function inboxChats({ limit = 40, now = new Date() } = {}) {
   const rows = all(
     `SELECT c.number, c.name, c.push_name, c.category, c.stage, c.assigned_to,
-            c.bot_paused_until, c.is_blocked, c.last_seen,
+            c.bot_paused_until, c.last_manual_at, c.is_blocked, c.last_seen,
             (SELECT m.id         FROM messages m WHERE m.number = c.number ORDER BY m.id DESC LIMIT 1) AS last_id,
             (SELECT m.content    FROM messages m WHERE m.number = c.number ORDER BY m.id DESC LIMIT 1) AS last_text,
             (SELECT m.role       FROM messages m WHERE m.number = c.number ORDER BY m.id DESC LIMIT 1) AS last_role,
@@ -85,8 +87,8 @@ export function inboxChats({ limit = 40, now = new Date() } = {}) {
     category: r.category || 'new',
     stage: r.stage || 'new',
     assignedTo: r.assigned_to || null,
-    paused: pausedNow(r, now),
-    pausedUntil: pausedNow(r, now) ? r.bot_paused_until : null,
+    paused: !!pausedUntil(r, now),
+    pausedUntil: pausedUntil(r, now),
     blocked: !!r.is_blocked,
     lastId: r.last_id,
     lastRole: r.last_role,
@@ -169,8 +171,8 @@ export function inboxThread(number, { limit = 60, before = null, after = null } 
       label: contact.name || contact.push_name || `+${num}`,
       stage: contact.stage || 'new',
       category: contact.category || 'new',
-      paused: pausedNow(contact),
-      pausedUntil: pausedNow(contact) ? contact.bot_paused_until : null,
+      paused: !!pausedUntil(contact),
+      pausedUntil: pausedUntil(contact),
       blocked: !!contact.is_blocked,
       assignedTo: contact.assigned_to || null,
       unread: trailingFromCustomer(messages),
@@ -276,7 +278,7 @@ export function inboxRelease(number) {
 export async function inboxReply({ number, text, transport = null, now = new Date(), pause = true } = {}) {
   if (!liveInboxEnabled()) return { ok: false, status: 404, reason: 'disabled' };
 
-  const num = String(number || '').replace(/\D/g, '');
+  const num = normalizePhone(number);
   const body = String(text || '').trim();
   if (!num) return { ok: false, status: 400, reason: 'no_number' };
   if (!body) return { ok: false, status: 400, reason: 'empty' };
@@ -294,15 +296,20 @@ export async function inboxReply({ number, text, transport = null, now = new Dat
 
   const jid = contact.jid || `${num}@s.whatsapp.net`;
   try {
-    await transport.sendMessage(jid, { text: body });
+    if (transport.kind === 'cloud' && !transport.windowOpen(num)) return {ok:false, status:409, reason:'outside_window'};
+    const sent = await sendAsOwner(num, () => transport.sendMessage(jid, {text:body}));
+    if (sent?.queued || sent?.blocked) return {ok:false, status:409, reason:'not_sent'};
+    noteSent([sent?.key?.id]);
   } catch (err) {
     logEvent('inbox_send_failed', num, err.message);
     return { ok: false, status: 502, reason: 'send_failed', error: err.message };
   }
 
-  saveMessage(num, 'owner', body, 'text', { via: 'inbox' });
+  recordManual(num, jid, now);
+  if (!rosterDenial(num)) traffic('traffic_owner', num, 'text');
+  if (!rosterDenial(num)) saveMessage(num, 'owner', body, 'text', { via: 'inbox' }, now);
   let handoff = null;
-  if (pause) handoff = inboxTakeover(num, { now });
+  if (pause) handoff = inboxTakeover(num, { now, minutes:Math.min(config.behavior.handoffMinutes, respondPolicy().ownerSilenceHours * 60) });
   logEvent('inbox_reply', num, { chars: body.length, handoff: handoff?.minutes ?? null });
 
   return { ok: true, status: 200, handoff, sentAt: iso(now) };

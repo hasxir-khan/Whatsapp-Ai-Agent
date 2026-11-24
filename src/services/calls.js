@@ -1,3 +1,4 @@
+import { responseDenial } from './respond.js';
 import {workerAccess} from './billingLease.js';
 import {admit} from './billingMeter.js';
 // src/services/calls.js
@@ -10,7 +11,7 @@ import {admit} from './billingMeter.js';
 //
 // So the assistant does the next best thing, 60 seconds after a call goes
 // unanswered: it "picks up" in the chat — a short apology in the client's own
-// language and register, as a voice note and/or text — and then keeps the
+// language and register, as a voice note or text — and then keeps the
 // conversation going like a human would.
 
 import { config, normalizePhone } from '../config/env.js';
@@ -187,7 +188,7 @@ async function handleOne(sock, call) {
   const number = normalizePhone(chatId.split('@')[0]);
   if (!number) return;
   if (number === config.owner.number) return; // your own calls from another device
-  if (db.getContact(number)?.is_blocked) return;
+  if (db.getContact(number)?.is_blocked || responseDenial(number)) return;
 
   const status = String(call.status || '').toLowerCase();
   const video = !!(call.isVideo || call.video);
@@ -270,6 +271,7 @@ async function handleOne(sock, call) {
  */
 export async function handleMissedCall(sock, number, { id = null, video = false, reason = 'no_answer', missAt = null } = {}) {
   if (db.getSetting('bot_enabled', true) !== true) return { sent: false };
+  if (responseDenial(number)) return {sent:false, reason:'contact_protected'};
   if (!admit('chat', 1, number)) return { sent: false, reason: 'assistant_limit' };
   const contactNow = db.getContact(number);
   if (contactNow?.is_blocked) return { sent: false };
@@ -346,8 +348,7 @@ export async function handleMissedCall(sock, number, { id = null, video = false,
 
   const text = await composeMessage(number, { langInfo, tone });
 
-  // Voice is optional for the apology (`calls.apologyVoice`); text always goes
-  // too, so a client who cannot play audio still reads the apology.
+  // If an optional voice apology cannot go out, the reply is text instead.
   const wantsVoice =
     config.calls.apologyVoice ||
     config.calls.mode === 'voice_note' ||

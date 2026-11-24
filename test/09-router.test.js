@@ -82,34 +82,37 @@ test('status broadcasts are ignored completely', async () => {
   assert.equal(sock.sent.length, 0);
 });
 
+const manual = {number:'923001234578', jid:'923001234578@s.whatsapp.net'};
+
 test('owner replying manually pauses the bot in that chat', async () => {
   const sock = fakeSock();
   await handleIncoming(sock, {
-    key: { remoteJid: CLIENT.jid, fromMe: true, id: 'OWNER-1' },
+    key: { remoteJid: manual.jid, fromMe: true, id: 'OWNER-1' },
     message: { conversation: 'Thanks John, I will send the proposal myself.' },
     pushName: 'Test Owner',
   });
 
-  const contact = db.getContact(CLIENT.number);
+  const contact = db.getContact(manual.number);
   assert.ok(contact.bot_paused_until, 'chat should be paused after owner replies');
 
   const before = sock.sent.length;
-  await handleIncoming(sock, incomingMessage('Any update on my proposal?'));
+  await handleIncoming(sock, incomingMessage('Any update on my proposal?', {key:{remoteJid:manual.jid, id:'paused-customer'}}));
   await settle(400);
   assert.equal(sock.sent.length, before, 'paused chat must stay silent');
 
   // and the owner's words are remembered
-  assert.ok(db.getMessages(CLIENT.number, 10).some((m) => m.role === 'owner'));
+  assert.ok(db.getMessages(manual.number, 10).some((m) => m.role === 'owner'));
 });
 
-test('.resume hands the chat back to the bot', async () => {
+test('.resume releases an explicit pause but does not erase manual activity', async () => {
   const sock = fakeSock();
   await handleIncoming(sock, {
-    key: { remoteJid: CLIENT.jid, fromMe: true, id: 'OWNER-2' },
-    message: { conversation: `.resume ${CLIENT.number}` },
+    key: { remoteJid: manual.jid, fromMe: true, id: 'OWNER-2' },
+    message: { conversation: `.resume ${manual.number}` },
   });
   await waitFor(() => sock.sent.some((m) => /back on/i.test(m.payload.text || '')));
-  assert.equal(db.getContact(CLIENT.number).bot_paused_until, null);
+  assert.equal(db.getContact(manual.number).bot_paused_until, null);
+  assert.ok(db.getContact(manual.number).last_manual_at);
 });
 
 test('owner commands work in the self-chat', async () => {

@@ -42,6 +42,7 @@ CREATE TABLE IF NOT EXISTS contacts (
   spam_score        INTEGER DEFAULT 0,
   is_blocked        INTEGER DEFAULT 0,
   bot_paused_until  TEXT,
+  last_manual_at    TEXT,                    -- personal-chat protection, independent of pause/resume
   tone              TEXT,                   -- formal | casual | neutral
   assigned_to       TEXT,                   -- team member handling this chat
   assigned_at       TEXT,
@@ -175,6 +176,9 @@ CREATE TABLE IF NOT EXISTS events (
   detail      TEXT,
   created_at  TEXT
 );
+
+CREATE INDEX IF NOT EXISTS idx_worker_wire_id ON events(number,detail) WHERE type='worker_wire_id';
+CREATE INDEX IF NOT EXISTS idx_customer_reply_claim ON events(number,detail) WHERE type='customer_reply_claim';
 
 CREATE TABLE IF NOT EXISTS outbox (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -856,6 +860,10 @@ function migrate() {
   add('contacts', 'assigned_to', 'TEXT');
   add('contacts', 'assigned_at', 'TEXT');
   add('contacts', 'ai_notice_language', 'TEXT');
+  if (!columns('contacts').includes('last_manual_at')) {
+    db.run('ALTER TABLE contacts ADD COLUMN last_manual_at TEXT');
+    db.run("UPDATE contacts SET last_manual_at=(SELECT MAX(created_at) FROM messages WHERE messages.number=contacts.number AND role='owner')");
+  }
   db.run('UPDATE admin_audit SET ip=NULL WHERE ip IS NOT NULL');
   add('calls', 'video', 'INTEGER DEFAULT 0');
   add('calls', 'outcome', 'TEXT');
@@ -1213,10 +1221,10 @@ export function countContacts() {
 // ════════════════════════════════════════════════════════════
 // Messages
 // ════════════════════════════════════════════════════════════
-export function saveMessage(number, role, content, kind = 'text', meta = null) {
+export function saveMessage(number, role, content, kind = 'text', meta = null, at = new Date()) {
   run(
     'INSERT INTO messages (number, role, kind, content, meta, created_at) VALUES (?, ?, ?, ?, ?, ?)',
-    [number, role, kind, String(content ?? ''), meta ? JSON.stringify(meta) : null, new Date().toISOString()]
+    [number, role, kind, String(content ?? ''), meta ? JSON.stringify(meta) : null, at.toISOString()]
   );
   saveDB(); // do not return a stored message that exists only in WASM memory
 }

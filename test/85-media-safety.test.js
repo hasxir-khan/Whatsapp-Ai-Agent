@@ -25,7 +25,7 @@ config.owner.profile.features = {};
 const fixture = (f) => fs.readFileSync(new URL('fixtures/media/' + f, import.meta.url));
 await db.initDB();
 
-test('unflagged real builder → timed and legacy senders: audio, readable quote, one companion (no invented top-level buffer)', async (t) => {
+test('unflagged real builder → timed and legacy senders: audio, readable quote, no companion (no invented top-level buffer)', async (t) => {
   const speech = t.mock.method(globalThis, 'fetch', async (u) => {
     assert.match(String(u), /audio\/speech$/);
     // The real Groq adapter asks for WAV: 0.1 s of synthetic 16 kHz mono silence.
@@ -43,16 +43,17 @@ test('unflagged real builder → timed and legacy senders: audio, readable quote
   for (const timed of [true, false]) {
     process.env.REPLY_TIMING = String(timed);
     config.timing.enabled = timed;
-    for (const [text, companionText, keep] of [
+    for (const [text, preferText, keep] of [
       ['Come in tomorrow.', false, false],
       ['Website 60,000 to 180,000. Ecommerce 120,000 to 350,000.', false, true],
       ['Come in tomorrow.', true, true],
     ]) {
       const sock = fakeSock();
-      await sendHuman(sock, '12025550111@s.whatsapp.net', text, { voice, companionText });
+      await sendHuman(sock, '12025550111@s.whatsapp.net', text, { voice, preferText });
       const audio = sock.sent.filter((m) => m.payload.audio);
-      assert.equal(audio.length, 1);
-      assert.deepEqual(audio[0].payload, voice.payload);
+      assert.equal(sock.sent.length, 1);
+      assert.equal(audio.length, keep ? 0 : 1);
+      if (!keep) assert.deepEqual(audio[0].payload, voice.payload);
       assert.equal(
         sock.sent.some((m) => m.payload.text),
         keep

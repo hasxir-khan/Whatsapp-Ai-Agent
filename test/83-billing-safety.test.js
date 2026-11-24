@@ -88,18 +88,18 @@ test('trial expiry: 7/3/1 and pause on both channels, live dashboard banner inde
     }
     assert.equal(sends.length, 4);
     assert.equal(mail.length, 4);
-    await assert.rejects(transport.send('demo@s.whatsapp.net', { text: 'ordinary send' }), /paused/);
-    demo.tenant.optOut('blocked');
-    await handover(transport, 'blocked@s.whatsapp.net', 'blocked', end);
+    await assert.rejects(transport.send('12025550155@s.whatsapp.net', { text: 'ordinary send' }), /paused/);
+    demo.tenant.optOut('12025550156');
+    await handover(transport, '12025550156@s.whatsapp.net', '12025550156', end);
     open = false;
-    await handover(transport, 'closed@s.whatsapp.net', 'closed', end);
+    await handover(transport, '12025550157@s.whatsapp.net', '12025550157', end);
     open = true;
     assert.equal(sends.length, 4);
     for (const [day, who] of [
-      [0, 'a'],
-      [0, 'a'],
-      [0, 'b'],
-      [1, 'a'],
+      [0, '12025550158'],
+      [0, '12025550158'],
+      [0, '12025550159'],
+      [1, '12025550158'],
     ]) {
       await tick(end + day * DAY);
       await handover(transport, who + '@s.whatsapp.net', who, end + day * DAY);
@@ -108,7 +108,7 @@ test('trial expiry: 7/3/1 and pause on both channels, live dashboard banner inde
     assert.ok(sends.slice(4).every((m) => m.text === customerView(t.slug, true, end).handoverLine));
     subs.changeSubscription(t.slug, 'paused_reply', { enabled: false }, end + DAY);
     await tick(end + DAY);
-    await handover(transport, 'c@s.whatsapp.net', 'c', end + DAY);
+    await handover(transport, '12025550160@s.whatsapp.net', '12025550160', end + DAY);
     assert.equal(sends.length, 7);
     await deliverOwnerNotices(transport, end + DAY);
     assert.equal(sends.length, 7);

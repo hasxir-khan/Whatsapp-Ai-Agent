@@ -390,7 +390,7 @@ import { tenantControls } from './controls.js';
       { key: 'payment.bank.number', label: 'Account number', help: 'Kept in your own profile, never sent to a model.' },
     ],
     documents: [
-      { key: 'documents', label: 'Documents', type: 'file', help: 'PDF, DOCX, TXT or CSV, up to 5 MB.' },
+      { key: 'documents', label: 'Documents', type: 'file', help: 'PDF, DOCX, TXT or CSV, up to 4 MiB.' },
     ],
     agents: [],
     connect: [],

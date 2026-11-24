@@ -1,4 +1,6 @@
-import { noteAccepted } from '../services/traffic.js';
+import { contactNumber, responseDenial, outboundDenial, recordManual, respondPolicy } from '../services/respond.js';
+import { guardsCustomerWire, atCustomerWire, customerPayload } from '../services/replyDelivery.js';
+import { noteAccepted, seenSendId, noteSent, rememberWireId, knownWireId } from '../services/traffic.js';
 import { billedWorker, workerAccess } from '../services/billingLease.js';
 // src/transport/baileys.js
 // Baileys, wrapped — not rewritten.
@@ -54,7 +56,7 @@ import { Boom } from '@hapi/boom';
 import QRCode from 'qrcode';
 import pino from 'pino';
 import { config } from '../config/env.js';
-import { logEvent } from '../utils/db.js';
+import { get, logEvent } from '../utils/db.js';
 import { botState, setQr, clearQr, setStatus } from '../state.js';
 import { registerCalls } from '../services/calls.js';
 import { storedMessage, storeOutbound } from '../services/outboundStore.js';
@@ -100,7 +102,7 @@ export function buildSocketOptions({ baileys, version, state, getMessage = store
     generateHighQualityLinkPreview: false,
     emitOwnEvents: false,
     defaultQueryTimeoutMs: 60000,
-    getMessage: (key) => (workerAccess()?.canRun === false ? undefined : getMessage(key)),
+    getMessage: (key) => (workerAccess()?.canRun === false || outboundDenial(key?.remoteJid) ? undefined : getMessage(key)),
   };
 }
 
@@ -115,6 +117,34 @@ export function appendUpsertsEnabled() {
   const raw = process.env.APPEND_UPSERTS;
   if (raw === undefined || raw === '') return true;
   return !['0', 'false', 'off', 'no'].includes(String(raw).toLowerCase());
+}
+
+// A reconnect can deliver a manual message older than the normal backlog.
+// Keep its original time, not its text, and never replay commands from history.
+export function noteManualBacklog(msg, type, now = Date.now()) {
+  if (type !== 'append' || !msg?.message || !msg.key?.fromMe) return;
+  const at = Number(msg.messageTimestamp) * 1000,
+    age = now - at;
+  if (
+    !Number.isFinite(age) ||
+    age < 0 ||
+    (appendUpsertsEnabled() && age <= appendWindowMs()) ||
+    age >= respondPolicy().ownerSilenceHours * 3600000
+  )
+    return;
+  const jid = resolveJid(msg),
+    n = contactNumber(jid, resolveNumber(msg));
+  if (
+    chatKind(jid) !== 'private' ||
+    !n ||
+    n === config.owner.number ||
+    seenSendId(msg.key.id) ||
+    knownWireId(n, msg.key.id) ||
+    get('SELECT 1 FROM outbound_messages WHERE id=?', [msg.key.id])
+  )
+    return;
+  const info = describeMessage(msg);
+  if (info.kind !== 'other' && !/^\./.test(info.text || '')) recordManual(n, jid, at);
 }
 
 export const BAILEYS_CAPABILITIES = {
@@ -169,6 +199,7 @@ export function normalizeBaileys(msg) {
 }
 
 export class BaileysTransport extends Transport {
+  [guardsCustomerWire] = true;
   constructor({ sock = null, slug = config.tenant.slug } = {}) {
     super({ kind: 'baileys', capabilities: BAILEYS_CAPABILITIES, slug });
     this.sock = sock;
@@ -262,7 +293,9 @@ export class BaileysTransport extends Transport {
         this.status = 'online';
         this.connectedAt = new Date();
         setStatus('online');
-        console.log(`\n✅ Connected as ${botState.me?.name || config.owner.name} (${botState.me?.id || 'unknown'})\n`);
+        console.log(
+          `\n✅ Connected as ${botState.me?.name || config.owner.name} (${botState.me?.id || 'unknown'})\n`
+        );
 
         logEvent('connected', null, botState.me?.id || null);
         this.emitStatus({ type: 'open', me: botState.me });
@@ -309,6 +342,10 @@ export class BaileysTransport extends Transport {
       // from are what a presence update must be addressed to, and they arrive on
       // every upsert, not only the ones we answer.
       for (const msg of messages || []) {
+        const chat = resolveJid(msg);
+        const n = contactNumber(chat, resolveNumber(msg));
+        noteManualBacklog(msg, type);
+        if (chatKind(chat) === 'private' && responseDenial(n)) continue;
         noteInbound(msg);
         const stub = Number(msg?.messageStubType || 0);
         const params = msg?.messageStubParameters || [];
@@ -323,14 +360,24 @@ export class BaileysTransport extends Transport {
 
       const relevant = appendUpsertsEnabled()
         ? [...(messages || [])].filter((msg) => this.worthProcessing(msg, type))
-        : type === 'notify' ? messages || [] : [];
+        : type === 'notify'
+          ? messages || []
+          : [];
 
       for (const msg of relevant) {
         if (!msg?.message) {
           this.emitStatus({ type: 'ignored' });
           continue;
         }
-        await this.emit(normalizeBaileys(msg));
+        const input = normalizeBaileys(msg);
+        if (input.chat.endsWith('@lid') && input.number === jidToNumber(input.chat)) {
+          // Some adapters return only the LID; only a verified mapping is a phone.
+          const pn = await Promise.resolve(sock.signalRepository?.lidMapping?.getPNForLID?.(input.chat)).catch(
+            () => null
+          );
+          if (pn && /^\d+(?::\d+)?@s\.whatsapp\.net$/.test(pn)) input.number = jidToNumber(pn);
+        }
+        await this.emit(input);
       }
     });
 
@@ -380,7 +427,7 @@ export class BaileysTransport extends Transport {
     if (!msg?.message) return false;
     if (type === 'notify') return true;
     if (type !== 'append') return false;
-    if (msg.key?.fromMe) return false; // our own sends coming back
+    if (msg.key?.fromMe && seenSendId(msg.key.id)) return false; // our own send, not the owner on another device
     const stamp = Number(msg.messageTimestamp) * 1000;
     if (!Number.isFinite(stamp) || stamp <= 0) return false;
     return Date.now() - stamp <= appendWindowMs();
@@ -401,7 +448,18 @@ export class BaileysTransport extends Transport {
   async send(jid, payload = {}) {
     if (process.env.TENANT_WORKER_MODE === 'link') throw new Error('link_only_worker');
     if (!this.sock) throw new Error('baileys: not connected');
-    const sent = await this.sock.sendMessage(jid, payload);
+    payload = customerPayload(jid, payload);
+    const sent = await atCustomerWire(jid, () => {
+      // A native own-device echo can arrive before the send promise settles.
+      const id = baileysModule?.generateMessageIDV2?.(this.sock.user?.id);
+      if (id) {
+        noteSent([id]);
+        rememberWireId(contactNumber(jid), id);
+      }
+      return this.sock.sendMessage(jid, payload, id ? { messageId: id } : undefined);
+    });
+    if (sent?.blocked) return sent;
+    rememberWireId(contactNumber(jid), sent?.key?.id);
     noteAccepted(jid, payload, sent);
     // Remember the id so `messages.update` can be matched to a recipient and a
     // send time later. The payload itself is not kept here.

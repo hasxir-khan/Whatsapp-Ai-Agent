@@ -393,24 +393,6 @@ export function typingFixOn(timing = null) {
   return Boolean(config.timing?.fix);
 }
 
-/**
- * The one-line "sorry, still here" that goes out when a reply takes longer than
- * a person would wait silently. One per reply, short, in the chat's language.
- */
-export const HOLDING_LINES = {
-  'roman-ur': 'Ek second… likh raha hoon.',
-  ur: 'ایک لمحہ… لکھ رہا ہوں۔',
-  en: 'One sec — writing it up.',
-};
-
-export function holdingLine(lang = 'en') {
-  const code = String(lang || 'en').toLowerCase();
-  if (HOLDING_LINES[code]) return HOLDING_LINES[code];
-  if (code.startsWith('roman')) return HOLDING_LINES['roman-ur'];
-  if (code.startsWith('ur')) return HOLDING_LINES.ur;
-  return HOLDING_LINES.en;
-}
-
 /** "available" on the owner's own account while the bot is working. */
 export function markAvailable(sock, jid = null) {
   try {
@@ -454,19 +436,5 @@ export default {
   createTypingSession,
   markAvailable,
   typingCapabilities,
-  holdingLine,
-  HOLDING_LINES,
   scaled,
 };
-
-// Exactly one in-flight holding line. The caller cancels (and joins) it
-// before delivery, so a slow send cannot overtake the final answer.
-export function startMediaHolding({ receivedAt, timing, send }) {
-  let promise, timer;
-  if (timing.enabled && timing.holdingAfterMs < 2147483647) {
-    timer = setTimeout(() => { promise = Promise.resolve().then(send).catch(() => {}); },
-      Math.max(0, receivedAt + timing.holdingAfterMs - Date.now()));
-    timer.unref?.();
-  }
-  return async () => { clearTimeout(timer); await promise; };
-}

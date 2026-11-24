@@ -223,10 +223,11 @@ export function synthesize(text, options = {}) {
  * Numbers and prices are kept in the spoken part; they are what people listen
  * for twice.
  */
-export function speechTextFor(text, { maxSeconds = config.tts.maxSeconds, langInfo = null } = {}) {
+export function speechTextFor(text, { maxSeconds = config.tts.maxSeconds, langInfo = null, wholeOnly = false } = {}) {
   const clean = forSpeech(text);
   const limit = Math.max(5, Number(maxSeconds) || 20);
   if (estimateSeconds(clean) <= limit) return clean;
+  if (wholeOnly) return null;
   const parts = clean.split(/(?<=[.!?۔])\s+/);
   let out = '';
   for (const p of parts) {

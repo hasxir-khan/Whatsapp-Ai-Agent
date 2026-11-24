@@ -88,7 +88,7 @@ Everything the demo writes lives in `./demo` and is gitignored; delete the folde
 | Capability | How it works |
 |---|---|
 | **Self-knowledge** | Reads `config/owner.json` — services, prices, policies, portfolio, availability, FAQs, team. Answers about the business accurately and knows its own limits. |
-| **Feels like a human** | Typing indicator, human pauses, 1–3 short bubbles, waits for a burst before replying, read receipts, no menus, no signatures, no "as an AI language model". |
+| **Feels like a human** | Typing indicator, human pauses, one short message per answered turn, waits for a burst before replying, read receipts, no menus, no signatures, no "as an AI language model". |
 | **86 languages** | Urdu, Hindi, Arabic, Persian, Bengali, Turkish, Russian, Chinese, Japanese, Spanish, French, German, Vietnamese, Swahili… detected from script + vocabulary, with register matching (formal vs casual). |
 | **Hears voice messages** | Whisper transcribes with automatic language detection. |
 | **Sees images and video** | Gemini vision for screenshots, mockups, invoices; video understanding from locally extracted frames and audio (ffmpeg required). |
@@ -97,7 +97,7 @@ Everything the demo writes lives in `./demo` and is gitignored; delete the folde
 | **Remembers everything** | SQLite: recent turns, rolling summary, structured facts, project state, quotes. Survives restarts. |
 | **Scores leads** | 0–100 with reasons and a *next action* — who to call, who needs a budget question, who has gone cold. |
 | **Catches missed calls** | Call rings out → after 60s the assistant answers **in chat**, in their language, by voice note or text. |
-| **Never loses a reply** | Every outgoing message goes through an outbox: if the connection drops, it is queued and delivered when the line is back. |
+| **Reply retries** | A refused connection can queue a reply for reconnect. A lost acknowledgement is not proof of failure; a customer turn is not blindly resent. |
 | **Multi-user** | One install can run many businesses side by side — separate keys, config, sessions, databases, dashboards. |
 | **Blocks groups & channels** | Hard rule in the router: groups, channels, broadcasts, status updates never reach the AI. |
 
@@ -590,7 +590,7 @@ Everything new is **opt-in and off by default**, so an existing install behaves 
 | `visualSearch` | 4 | Recognise a customer's photo against your own catalogue, locally and free (alias `visual`) |
 | `mcpTools` | 4 | Call operator-approved external tool servers (MCP); `mcpWriteTools` adds tools that change things |
 | `healthAlerts` | 5 | Tell the owner when WhatsApp, the AI, disk, backups or an unanswered chat go wrong |
-| `privacyTools` | 5 | `.export <number>` and `.forget <number> <number>`, plus "delete my data" for customers |
+| `privacyTools` | 5 | `.export <number>` and customer deletion requests; the owner’s `.contact` and `.forget` do not require the flag |
 | `sourceLinks` | 5 | `.link` / `.qr` / `.poster`: printed entry points that tag the chat that arrives through them |
 | `closer` | 3 | Objection handling, payment links |
 | `reactivation` | 3 | Monthly win-back for old clients |
@@ -1002,8 +1002,7 @@ Turn it on and every quote and order leaves a document behind:
 
 ```
 you (customer): theek hai, order confirm
-bot: [the quote text]
-bot: [INV-2026-0007.pdf]  Invoice (unpaid) · Demo Cafe · Total: PKR 2,800
+bot: [INV-2026-0007.pdf, caption: Invoice (unpaid) · Demo Cafe · Total: PKR 2,800]
 ```
 
 **The label is the honest part.** No order yet is a **Quote**. An order that is `awaiting_payment` or `placed` is an **Invoice (unpaid)**. Only after you type `.paid 12` does it become a **Receipt**. The footer says "Not a tax invoice" unless you replace it.
@@ -1050,7 +1049,7 @@ Mirrored or disconnected Arabic is never printed. That is not a font bug you can
 .invoice 12 send     → deliver it to the customer
 ```
 
-The text quote always goes out **first**. The PDF is an attachment after it, so a missing font, a corrupt logo, a disk error or a transport that cannot send files costs the customer nothing — the failure is logged with its reason (`invoice_fallback`, `invoice_render_failed`) and the text answer stands.
+An automatic quote or invoice is **one message**: a PDF with the complete quote or confirmation in its caption, or just the readable text if the file cannot be built/sent, documents are unsupported, or the caption would be too long. The worker does not follow a sent quote with a separate attachment.
 
 ---
 
@@ -1303,7 +1302,7 @@ business was closed — that is not an SLA miss, that is a closed shop.
 
 ## Privacy tools — export, forget, retention
 
-Two tools and one honest map of where everything lives.
+From **Message yourself**, `.contact <number>` shows that one contact’s stored record, conversation, facts and business activity as a private JSON file. Its caption gives the one-step erasure command. Both `.contact` and `.forget` are owner-only and work even with `privacyTools` off. Turn the flag on for `.export <number>` and customer-initiated deletion requests:
 
 ```bash
 # config/owner.json → "features": { "privacyTools": true }
@@ -1313,7 +1312,7 @@ Two tools and one honest map of where everything lives.
   leads, bookings, orders, follow-ups, referrals, review asks, consents,
   scheduled messages. Nothing about anyone else is in it; the file name carries
   the number.
-- **`.forget <number> <number>`** — the number typed twice. Deletes that
+- **`.forget <number>`** — deletes that
   contact's rows table by table — messages, the seen-message cache, facts,
   summaries, intake, leads, follow-ups, pending sends, learned-rule
   candidates, calls, review asks, referrals, reactivation log, growth
@@ -1402,7 +1401,7 @@ Then open `http://localhost:3000/admin` and paste the token. What is there:
 - **No secrets out**: keys are write-only and masked; `.env`, session files and
   the database are never served.
 - **Paths**: slugs must match `^[a-z0-9-]{2,40}$`, uploads are restricted to
-  pdf/txt/md/csv/docx/png/jpg under 5 MB, stored inside that tenant's folder
+  pdf/txt/md/csv/docx/png/jpg up to 4 MiB, stored inside that tenant's folder
   with the name reduced to a safe basename.
 - **Audit**: every login, create, delete, profile save, key write, upload and
   process action lands in `admin_audit` (who / what / when / ip), and refused
@@ -1448,7 +1447,7 @@ Open it and you get two panes: the chat list on the left with unread counts and 
 
 | Action | What happens |
 |---|---|
-| **Send** | The message goes out from your number, is recorded as *your* turn, and the bot steps back for the handoff window (45 min by default). Exactly what happens when you reply from your phone — one behaviour, two doors. |
+| **Send** | The message goes out from your number, starts the same personal-silence window as a manual reply from your phone (24 hours by default). |
 | **Take over** | Pauses the bot in that chat for the chosen window (15 min by default), without sending anything. |
 | **Release to bot** | Undoes it immediately. |
 | **← Chats** | Back to the list (phones show one pane at a time). |
@@ -1790,7 +1789,7 @@ around any of them.
 ### Privacy still covers them
 
 `.export 92300…` now includes `tags`, `notes` and `orderHistory` (the timeline),
-and `.forget 92300… 92300…` deletes all three. Both are tested.
+and `.forget 92300…` deletes all three. Both are tested.
 
 ### Doctor
 
@@ -2026,15 +2025,15 @@ Two independent switches in the tenant's `owner.json` opt into the protected med
 
 **Voice notes.** `business.languages` is an allowlist, not a prompt suggestion. With no usable language the assistant asks the owner rather than guessing. A clear written message of **three or more words** in a supported language resets the preference. One voice note can choose the language for that reply, but cannot establish a new preference without supporting writing or a second consistent note. The acoustic label comes last: a clear English transcript isn’t Arabic because Whisper said `ar`. An unrecognised label is not a new language. In Pakistan, intelligible regional/Urdu mixes can be answered in Urdu; explicitly enabled regional languages take precedence over that mapping. Noise, very short speech and unsupported speech get a short request for text or supported speech, not a guessed answer.
 
-For Urdu text, the customer's recent **writing**, not the transcriber's choice of alphabet, sets the script. With voice only, `business.voice.textScript` selects `urdu` or `roman`. With `VOICE_REPLY_MODE=match_voice`, a mapped voice and ffmpeg, the customer gets a short text **and** an Opus voice note, capped at `TTS_MAX_SECONDS` (default 20). A Roman Urdu companion stays in Latin script; the Urdu voice receives Urdu script. The protected path uses `business.voice.voiceByLanguage` or the existing `bot.voice.voiceByLanguage`; a map entry may also specify provider voices, e.g. `"en": {"edge":"en-US-AriaNeural","groq":"troy"}`. Groq speech is limited to English/Arabic. An unavailable voice, failed synthesis or failed conversion leaves the text, not a voice in a different language. Edge is unofficial.
+For Urdu text, the customer's recent **writing**, not the transcriber's choice of alphabet, sets the script. With voice only, `business.voice.textScript` selects `urdu` or `roman`. With `VOICE_REPLY_MODE=match_voice`, a mapped voice and ffmpeg, the customer gets **one Opus note or one text**, never a note plus transcript. If the answer will not fit `TTS_MAX_SECONDS` (default 20), a first-reply disclosure is due, a quote needs to be read, or synthesis fails, the worker uses the complete text. Roman Urdu text stays in Latin script; the Urdu voice receives Urdu script. The protected path uses `business.voice.voiceByLanguage` or the existing `bot.voice.voiceByLanguage`; a map entry may also specify provider voices, e.g. `"en": {"edge":"en-US-AriaNeural","groq":"troy"}`. Groq speech is limited to English/Arabic. An unavailable voice, failed synthesis or failed conversion leaves the text, not a voice in a different language. Edge is unofficial.
 
 **When voice output goes silent.** `npm run doctor -- media` reads the tenant’s TTS breaker. Three consecutive failed **reply attempts** (after provider fallback) suspend synthesis for ten minutes, send one owner alert and leave text replies running. Success resets the streak. To test actual provider access from the worker host, run `npm run voice:test` with the same tenant profile and environment. It checks each allowed language/configured provider pair with a synthetic phrase (unmapped voices and missing credentials fail before a request), reports `PASS` or `FAIL (reason)`, and exits nonzero on failure. It uses the network and may consume provider quota. No customer audio, text, session or DB writer is needed. A handshake failure alone is not proof of clock skew; check the system time, network and provider terms before changing voices.
 
-**Chat attachments.** Chat documents are limited to 4 MiB and PDFs to eight pages. Out-of-scope documents and photos are redirected to the configured business rather than summarized; `media_scope` records the kind and decision, not the attachment. The chat caps do not change deliberate owner knowledge imports.
+**Photos and documents.** An unrelated photo gets a short redirect to the business, not a description or summary. A related caption can explain a product reference (for example a photo for a cake decoration). For documents, the contents themselves must be relevant; naming a book `order.pdf` does not make it a brief. Chat, simulator and owner `learn` imports (files, URLs and pasted text) all enforce **4 MiB and eight pages**. PDFs are page-counted before text extraction; DOCX checks reported pages, page breaks and bounded expanded XML. Flowing text has no fixed layout: form feeds, 3,000 characters or 60 lines bound each logical page. A longer file is refused, not partially summarized. Send the relevant order/receipt pages instead. `media_scope` records the decision, not the rejected content.
 
 **Ingress safety (also with both features off).** Cloud and Baileys stream media up to the applicable byte limit; neither trusts a size declaration. `MEDIA_PROVIDER_TIMEOUT_MS` bounds downloads too (at most 30 seconds). Inbound speech needs local ffmpeg: the worker counts decoded mono samples, refuses audio longer than `MAX_AUDIO_SECONDS` (0–600, default 600), and sends only a metadata-free audio track to STT. Without ffmpeg it declines inbound voice/video rather than guessing a duration or uploading the source. Unmanaged outbound speech can still use a playable audio attachment.
 
-**Clips.** The worker bounds the download, checks the actual container, streams and duration with ffmpeg, and sends **extracted audio** to Whisper and **downscaled scene frames** to the configured vision provider. It does not upload the original video to Gemini Files. A silent clip can use frames alone; an audio-only container can use speech alone. Over-limit → ask for a shorter clip or voice note; unreadable → ask to resend; unavailable/busy/quota → ask for a description. With reply timing enabled, the indicator refreshes during processing; `HOLDING_AFTER_MS` allows one holding line before the answer. Transport support still determines what a phone displays.
+**Clips.** The worker bounds the download, checks the actual container, streams and duration with ffmpeg, and sends **extracted audio** to Whisper and **downscaled scene frames** to the configured vision provider. It does not upload the original video to Gemini Files. A silent clip can use frames alone; an audio-only container can use speech alone. Over-limit → ask for a shorter clip or voice note; unreadable → ask to resend; unavailable/busy/quota → ask for a description. With reply timing enabled, the indicator refreshes during processing; `HOLDING_AFTER_MS` counts the extra holding line that was suppressed; the customer receives only the answer. Transport support still determines what a phone displays.
 
 Speech and screen text are untrusted evidence. The internal reading separates what was said, what was shown, the apparent request and what is unclear. A normal reply confirms one detail. Complaints, unsafe or uncertain readings, payment review and clinic/regulated profiles go to a person. The owner gets a short summary; a thumbnail is sent **only** with `business.video.ownerThumbnail: true`. A clip is not a price, diagnosis, identity check or proof of payment. Intake can ask if it is a reference; the worker does not turn its contents into intake facts or mark an order paid.
 
@@ -2145,7 +2144,7 @@ Type in your own WhatsApp chat (message yourself):
 | `.leads [status]` | pipeline ranked by score, with next actions |
 | `.lead 92300…` | full dossier: score, reasons, memory, project, quote |
 | `.pause 92300… 60` | bot quiet in that chat for 60 min (works inside the chat too) |
-| `.resume 92300…` | hand the chat back to the bot |
+| `.resume 92300…` | clear an explicit handoff (recent owner activity still protects the chat) |
 | `.block` / `.unblock` | spam control |
 | `.reset 92300…` | clear project intake |
 | `.quote 92300…` | rebuild and send a quote |
@@ -2503,7 +2502,7 @@ it is a placeholder, not a working mailbox).
 | Voice reply arrives as a file | No ffmpeg — install it |
 | `.status` shows outbox queued | Normal during a dropout; it flushes on reconnect. Stuck? Check the number isn't logged out |
 | Two users disconnect each other | They share a WhatsApp number — one number per user |
-| Bot talks over me | It pauses 45 min after your manual reply; check `.resume` |
+| Bot talks over me | Check `business.respond.ownerSilenceHours` (default 24). `.resume` does not clear recent owner activity. |
 | Everything rate-limited | Free tiers reset daily; raise `DAILY_LLM_CALLS` only if your provider allows |
 | The customer never sees "typing…" | `.typing-test 92300…` — four ways of sending it, then tell the bot which one your phone showed |
 | A sent message sits on "Waiting for this message" | `.debug last` shows whether WhatsApp acknowledged it; `.health` counts the decryption failures |
@@ -2685,9 +2684,23 @@ automatically. A live PID is not evicted because a lock is old. `SESSION_LOCK=0`
 
 **Windows:** `npm start` normally shows more than one `node.exe`: a parent running `npm-cli.js start` is a launcher, not a second login. Run `npm run doctor -- session` for wrapper and app-entrypoint PIDs. Compare the worker PID in `sessions/session.lock` and the dashboard listener (`Get-NetTCPConnection -State Listen -LocalPort 3000 | Select-Object OwningProcess`). Two `src/index.js` / `scripts/start.js` processes are two app candidates; they could be different tenants. Check their session folders and ports locally before stopping either. Do not post process command lines or credentials. UTF-8 JSON profile/tenant files accept an optional BOM; malformed JSON stops loading and identifies the file, line and column without dumping the input.
 
+**Protect a personal number before testing.** In `config/owner.json`, choose who may receive automated customer replies:
+
+```json
+"business": {
+  "respond": {
+    "mode": "allowlist",
+    "allowlist": ["447700900123"],
+    "ownerSilenceHours": 24
+  }
+}
+```
+
+`all` (default) admits any otherwise eligible contact. `not_friends` excludes every number in `owner.friends`. `allowlist` admits only the listed numbers; an empty list admits nobody. Use phone strings with country codes. In **every mode**, a manual message to a contact starts a durable silence window independent of the shorter handoff timer; `.resume` or Live Inbox **Release** does not cancel it. New messages during that window are not downloaded, transcribed or answered. A human can still use the live inbox. This depends on the worker observing the human send (Baileys linked-device updates, signed Cloud Business-app echoes where configured, or the live inbox); it cannot infer unseen conversation history. Run `npm run doctor -- business`: it warns if `all` is active and the verified connected account is also the owner's number.
+
 **Testing from staff numbers.** The owner in *Message yourself*, or a teammate in their own direct chat with the business, can send `.testmode 10` (1–120 minutes). Only that sender becomes a customer; ordinary messages bypass the owner/team shortcuts. `.testmode off`, expiry or a worker restart restores normal routing. This is real customer routing, **not a sandbox**: use fixture data and a disposable number/tenant for orders, opt-outs and other state-changing tests. The worker dashboard and `npm run doctor -- team` flag repeated staff numbers, shared names and customer contacts that are also staff.
 
-**Counting messages.** The worker dashboard distinguishes incoming customer messages, accepted outbound bubbles, manual replies, hand-off transitions and messages received during a pause. Acceptance is not delivery or a read receipt. Queued/held sends count only on a successful send; operator commands, reactions and echoed bot sends are not customer traffic. One batch can answer several incoming messages. Historical chat rows and logical-reply events are not a reconstruction of wire traffic. See [field-test evidence](docs/field-test-fixes.md).
+**Counting messages.** The worker dashboard distinguishes incoming customer messages, accepted outbound bubbles, manual replies, hand-off transitions and messages received during a pause. Acceptance is not delivery or a read receipt. Queued/held sends count only on a successful send; operator commands, reactions and echoed bot sends are not customer traffic. One batch can answer several incoming messages, but spends at most one customer-facing message. `.accuracy` counts blocked extras (including would-be holding messages), not duplicate deliveries observed on a phone. Historical chat rows and logical-reply events are not a reconstruction of wire traffic. See [field-test evidence](docs/field-test-fixes.md).
 
 **What a lock file cannot do:** it sees processes on the same disk. It cannot
 see another container, another machine, or a rolling deploy where the old
@@ -3255,8 +3268,8 @@ in `brain_reasoning_<date>`. At the cap, every turn takes the deterministic path
 Free tier survives a busy day; the owner is told what was spent in `.brain`.
 
 **Latency.** `brain.turnLatencyMs` (default 12000). If the plan is not ready by
-then, the bot sends one short holding line in the customer's language and carries
-on — it never leaves someone staring at a typing indicator.
+then, the worker proceeds without the plan. Typing indicators do not consume
+the reply; no separate holding message is sent.
 
 **Without a key** the router does nothing at all: the normal brain answers, and
 `.brain` says `reasoning: no model key — deterministic mode`.
@@ -3872,8 +3885,7 @@ The wizard remembers the next step (`wizard_drafts`). Only edited profile fields
 go through the validated atomic writer. Linking, learned documents, model checks
 and sandbox replies are server-attested, not editable completion flags.
 
-Documents use the existing pipeline unchanged: 5 MB ceiling, extension
-whitelist, `learn`.
+Wizard documents use the same `learn` limits as the worker: up to 4 MiB and eight pages, with an extension allowlist.
 
 ### Connecting WhatsApp
 

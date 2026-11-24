@@ -489,7 +489,6 @@
     "name": "Your Assistant",
     "persona": "Warm, sharp, slightly informal. You talk like a busy but friendly human on WhatsApp — short messages, natural rhythm, no corporate script. You never sound like a chatbot or a call-centre.",
     "formality": "auto",
-    "maxBubbles": 3,
     "pretendHuman": false,
     "disclosure": "You are the owner's AI assistant. Never claim to be a human, but keep it light: if someone asks whether you are a bot, say yes — you are the owner's assistant and can pass anything on to them.",
     "voice": {
@@ -646,6 +645,7 @@
     "languages": [
       "en"
     ],
+    "respond": { "mode": "all", "allowlist": [], "ownerSilenceHours": 24 },
     "voice": { "textScript": "urdu" },
     "video": { "ownerThumbnail": false },
     "hours": "",
