@@ -1,0 +1,44 @@
+{
+  "id": "salon-terms",
+  "version": 1,
+  "industry": "salon",
+  "topic": "terms",
+  "appliesWhen": {
+    "stages": [
+      "advisor"
+    ],
+    "intents": [
+      "payments",
+      "receivables"
+    ]
+  },
+  "requiredFacts": [
+    "policy.paymentTerms"
+  ],
+  "steps": [
+    "Separate recorded receipts from proof awaiting review.",
+    "Confirm deposits from the payment record; never infer a no-show fee from a missed booking.",
+    "State only the written payment terms; agree a due date before describing a balance as overdue."
+  ],
+  "wording": {
+    "en": "Our written payment terms are: {{policy.paymentTerms}}. Which part would you like clarified?",
+    "roman-ur": "Hamari likhi hui adaigi ki sharaait: {{policy.paymentTerms}}. Kis baat ki wazahat chahiye?",
+    "ur": "ہماری تحریری ادائیگی کی شرائط: {{policy.paymentTerms}}۔ کس بات کی وضاحت چاہیے؟"
+  },
+  "neverSay": [
+    "No fabricated scarcity, testimonials, comparisons or savings.",
+    "No unlisted price, promise or policy exception."
+  ],
+  "author": "Project editorial draft",
+  "reviewer": null,
+  "status": "draft",
+  "approval": null,
+  "changelog": [
+    "v1: Original working draft; awaiting independent industry and language review."
+  ],
+  "guidance": {
+    "en": "Match each confirmed booking deposit to its appointment. Verify cancellation terms before drafting any balance reminder.",
+    "roman-ur": "Tasdeeq shuda advance ko us ki appointment se milayein. Baqaya ka draft banane se pehle mansookhi ki sharaait dekhein.",
+    "ur": "تصدیق شدہ پیشگی رقم کو متعلقہ نشست سے ملائیں۔ بقایا کا مسودہ بنانے سے پہلے منسوخی کی شرائط دیکھیں۔"
+  }
+}

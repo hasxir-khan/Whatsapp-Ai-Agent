@@ -1,19 +1,18 @@
+import { readConfigJson } from '../config/json.js';
 // src/services/geo.js
 // Country / timezone / currency inference from a WhatsApp number, plus money
 // formatting. This is what lets the assistant treat an overseas client like a
 // local one: right currency, right time of day, right greeting.
 
-import fs from 'node:fs';
 import path from 'node:path';
 import { config } from '../config/env.js';
 
 let COUNTRY_MAP = {};
 try {
-  COUNTRY_MAP = JSON.parse(
-    fs.readFileSync(path.join(config.root, 'config', 'countries.json'), 'utf8')
-  );
+  COUNTRY_MAP = readConfigJson(path.join(config.root, 'config', 'countries.json'));
   delete COUNTRY_MAP['//'];
 } catch (err) {
+  if (err.code !== 'ENOENT') throw err;
   console.error('⚠️  config/countries.json missing — country detection disabled');
 }
 

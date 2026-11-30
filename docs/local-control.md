@@ -1,0 +1,89 @@
+# Local control handoff — Phase 9, Part 1
+
+For startup, password recovery, key backup and rollback, use the [Windows five-minute guide](../README.md#local-control-mode-windows). This is the single-owner control mode; no change to the public marketing site or deployment.
+
+## Where the boundary is
+
+| Area | Implementation | Verification |
+|---|---|---|
+| Select the runtime | `scripts/start.js`, `scripts/local-control.js`, `platform/local/mode.js`, `platform/index.js` | Launch a real isolated classic `npm start` entry with the flag off, and the opt-in entry with it on. Only the latter creates local control state. A configured hosted mount and `npm run platform` remain hosted. |
+| Adopt and recover | `platform/local/files.js` | Register resolved paths and original worker namespace; make exclusive original-profile backups; compare revisions, write atomically and undo. Test byte-for-byte BOM/CRLF preservation, missing profiles, repeat adoption, external edits, lock contention, drive paths, spaces and junction refusal. Neither adoption nor rollback touches sessions, dotenv or the bot DB. |
+| Owner access | `platform/local/auth.js`, `server.js`, shared platform HTTP, cookie and crypto helpers | Five-minute, digest-only, one-use capability in a URL fragment; exchange is POST-only. A first-use session cannot read settings or run a worker before setting a password. Password hash persists; browser sessions do not survive a controller restart. Mutations require the canonical Origin, JSON and the signed-in session's CSRF token. Remote access adds HTTPS origin, strong token and password, not emailed codes. |
+| Settings and keys | `platform/local/settings.js`, `keys.js`, `worker-env.js`, `public/`; `src/config/env.js` | One catalogue drives forms, validation, saving and reading. Round-trip the whole catalogue, including the restrictive response policy, both rosters and language lists, catalog rows, multi-agent settings, intake, voice and payments. Start a fresh Node process against the saved settings. Try invalid and stale patches. Check encryption, wrong master, swapped envelopes, explicit fallback/disable and backup exclusions. |
+| Start, stop and link | `platform/local/supervisor.js`, `windows-job.js`, `worker.js`; hooks in `src/boot.js`, `src/transport/baileys.js` | Fake device supplies QR, then code, then live status. Fake worker starts a real helper process. Stop, restart, forced controller death and bounded crash retries leave no running fixture processes. The browser sees only an observed message time, categorized alerts and provider health, not messages or raw provider errors. |
+| Diagnostics | `platform/local/doctor.js`, `scripts/doctor.js`, `scripts/backup.js`, `scripts/scan-secrets.js`, `.gitignore` | Local doctor checks adoption, protected key storage and competing sessions without a network request, restore, or DB write. The private control directory is neither an export source nor committable runtime data. |
+
+The settings editor is not a raw `.env` download. It exposes owner identity, languages, hours, response policy, personal/decision rosters, catalog/FAQs, policies, payment instructions and proof rules, intake/import limits, voice/video, conversation timing, existing **and new** agents, feature switches, and non-secret worker preferences. Host paths, Cloud credentials, integrations' credentials, network/TLS, email, operator secrets and billing are not writable through profile fields. Changing the owner-command number does not silently relink a handset.
+
+## Reproduce without an account or handset
+
+- `node --test test/93-local-control.test.js` uses disposable fake installs, provider strings and subprocesses. It also runs on Windows; install optional dependencies to exercise the native Job Object path there.
+- `node test/browser/local-control.mjs` is the optional **real Chromium** check. Supply `PLAYWRIGHT_MODULE` and `CHROMIUM_BIN` for an installed offline browser. At 390 px it creates a local password, signs out/in, saves/undoes a setting, stores a synthetic key, links by fake QR/code and starts/stops a fixture worker. It rejects requests outside the temporary loopback origin.
+- `npm test` and `npm run eval` exercise the existing bot and hosted platform as well. Existing test files were not modified. Database lint, SQLite compatibility and the disposable PostgreSQL suite are independent regression checks, not a requirement to install Postgres on the laptop.
+
+## Original Part 1 results (`08d4b44`)
+
+| Check | Result |
+|---|---|
+| `npm test` | **1,440 / 1,440**, zero failed, cancelled or skipped. Includes 12 new local-control tests; all 1,428 prior tests were left intact. |
+| Local settings | All **207** field definitions saved and read back against a synthetic install. A separate fresh worker config check verified effective languages, number, policy, catalog, voice and masked legacy keys. |
+| `npm run eval` | **110 / 110** recorded conversations, **18 / 18** media scenarios; no live provider. |
+| Storage regression | Migration lint 1–3; **22 / 22** database tests; **151 / 151** across 15 disposable PostgreSQL test files. Test server stopped. |
+| Browser and terminal | Chromium owner journey passed at 390 px, with no off-origin requests or horizontal overflow. A private pseudo-terminal ran the actual launcher and real **dry** worker; after SIGINT the PID and locks were gone. No ticket, password, cookie or master appeared on normal stdout. |
+
+These results do not establish WhatsApp delivery, Windows ACLs, native Windows job assignment or console-close behavior on a real laptop.
+
+## What still needs an actual laptop and handset
+
+1. On the target Windows account, inspect the checkout ACL, install optional packages, run `npm.cmd run doctor -- local`, then start the controller. Check the terminal hyperlink, private browser login and native library loading. On a restrictive corporate machine, job assignment must fail closed rather than launch an uncontained worker.
+2. With a test phone, check QR rotation, phone-number pairing, link-only silence, then **Start answering** and exchange a harmless message with an allowed test contact. Check the message timestamp. Check real provider availability separately; a configured key is not proof that its quota or model access works.
+3. Record the worker PID using Task Manager. Test **Stop worker**, `Ctrl+C`, then closing a new console window while a worker is running. Verify the recorded PID and any helpers are gone; don't stop other `node.exe` processes. Reopen and verify the same linked session is reused.
+4. If a reverse proxy is intentionally enabled, verify the certificate, forwarded canonical Host, Secure cookie and firewall on the actual network. The launcher is not a TLS terminator. For unlink, also check Linked devices on the phone. Use a disposable install for a recovery rehearsal, not the only copy of a customer's login.
+
+
+## Windows first-run fix pass
+
+**If answering stopped:** open the private page and read **Last worker exit** and the alerts before pressing Start again. Every real exit has a code and signal (either may be `none`), a classified reason and a relative log path. A retry says which attempt is next; exhaustion is a distinct UI state. `.local-control/worker.log` holds up to eight redacted lines per stream per exit, 64 KiB plus one rotated `.1`. Unrecognized lines are replaced, not heuristically scrubbed or stored elsewhere. An unrecognized failure is reported as such; the exit record is not a claim about its root cause.
+
+**If the database needs attention:** stop other writers, preserve a private copy of the volume and make sure the intended backup drives are mounted. Do not delete an empty file, lock or privacy record. Use **Recheck files** if you mount a backup. The owner-only card and all start paths inspect the pinned install, not a new `tenants/` folder:
+
+- Missing with no observed DB, credentials, previous image, safety or backup evidence is a new DB; nothing is initialized just by opening the page. Missing **with** evidence of previous use, zero bytes and corrupt are not new. The controller remembers having seen a DB outside the data directory, so losing the whole volume after that is detectable. A machine on which *all* evidence is gone cannot prove what once existed.
+- Choose **Previous copy**, a dated **Local backup** or **Off-site backup**, then type `RESTORE`. These are verified SQLite images, not arbitrary path inputs. Under the same exclusive session lock as the worker, the controller verifies the selected bytes again, checks tenant, integrity, privacy generation, snapshot checksum and retention as applicable, applies current row expiry, and verifies the staged on-disk image. A legacy `.prev` without an embedded namespace is considered only at the pinned previous-file path. No foreign, expired or pre-erasure snapshot is offered.
+- **Start fresh** means an empty history, not data recovery. Type `START FRESH`. A new generation fences off the discarded history. A known privacy fence forbids a blank reset that would forget opt-outs. If safety metadata or a required mirror cannot be checked, fix the volume or use the [manual recovery runbook](tenant-database-safety.md); typing a confirmation does not bypass verification.
+- A present live file is renamed in place to `assistant.db.quarantine-<id>` without changing its contents. No quarantine is automatically removed. A missing file has nothing to quarantine. Recovery does not overwrite the source backup/previous file; later normal worker writes still rotate `.prev`. No profile, key or WhatsApp login is restored, and answering remains **stopped**. Recheck the session and reply policy before starting.
+- On an opted-in Windows worker, the file data is flushed and publication uses `MoveFileExW` with replace + write-through, not POSIX directory fsync. Keep private directories on an appropriately protected local filesystem. Snapshot verification checks Windows file owner and allow entries, including inherited permissions, rather than treating emulated POSIX bits as a private ACL. Broad ACLs or an unavailable ACL check make a snapshot ineligible; no ACL is automatically relaxed. Test this on the actual volume, including any mirror.
+
+**If a Node process remains:** in the same installation folder, run `npm.cmd run local:procs`. `npm-cli.js` launches the script; it is **not** the WhatsApp worker. Ending only that wrapper (rather than Ctrl+C in its foreground console) can leave the controller, its worker and helpers running. Other apps, terminals, services and copies of the bot can also legitimately have a `node.exe`. Use `npm.cmd run local:stop` for *this installation*. It asks the live controller over an installation-bound, authenticated local IPC channel to drain its own worker/job and exit; npm then returns. It doesn't signal by image name, port or saved PID. An unavailable/unverified controller or orphan lock is **not** authority to kill anything. Check the original console/service. Stopping a worker from the browser intentionally leaves both the controller and wrapper running.
+
+### Reproduction log
+
+Pre-fix reference: `08d4b44`, fetched and equal to the arena branch before editing. All installs, records, process failures and provider responses below were disposable. The original laptop was not observed.
+
+| Symptom | Baseline verdict and evidence | Fix or conclusion |
+|---|---|---|
+| Worker starts/retries without a reason | **CONFIRMED.** Real dry worker with bad live bytes and no eligible fallback exited twice with the test limit of one retry. The console lacked the cause, no exit tail was retained, and the UI had no recovery action. | Code, signal, classified stdout/stderr tails, reason on stop/retry, explicit exhaustion. Defaults allow five retries; the reported four attempts are not a diagnosed cause. |
+| Missing, empty or corrupt DB | **CONFIRMED** missing guidance. Missing with no history created a DB; missing with `.prev` or a snapshot silently selected it. Empty/corrupt × no copy retried after quarantine; empty/corrupt × valid `.prev`/snapshot silently selected the fallback. | Genuine first start remains possible. Prior-use loss/damage pauses before fork; the worker checks again under lock. Owner chooses the verified image or a permitted fresh start. |
+| Doctor says both “new” and “failed” | **CONFIRMED after quarantine.** The live name was missing while safety metadata remained. Business called it new; memory reported a failed read-only check and a size of zero. **NOT REPRODUCED** for an unchanged zero-byte file still at the live name. | Missing without history, missing with history, zero bytes and failed inspection have distinct advice. Doctor does not repair. |
+| Provider failures / named models | **CONFIRMED** generation HTTP 503 blocked and suggested key permissions. **NOT REPRODUCED** for 429 (already nonblocking) or false named warnings from failed/incomplete lists or Gemini's second page. | Retry later for transient failures. A name absent from a successfully fetched complete catalog is a warning about *that key’s list*, not a global deprecation verdict. Tested `llama-3.3-70b-versatile` and `text-embedding-004`; no live provider queried, no model changed. |
+| `orderTracking`, `crm`, local legal and WSL output | **CONFIRMED** both valid runtime switches were missing from the validator's `FEATURE_KEYS`. The local flag also produced 18 hosted publication lines. **NOT REPRODUCED** as a WSL warning: Windows runtime replay printed it under Suggestions. | One feature registry; one informational local publication line, hosted checks retained. WSL/VPS stays a note, not a prerequisite. |
+| Windows storage assumptions | **CONFIRMED in API simulations only:** refusal to flush a directory blocked a pristine DB init; Windows-like stat bits rejected otherwise valid snapshot bytes. | Native-local publication + ACL verification; **not proof** either caused the reported stop. |
+| Unscoped processes / Ctrl+C leak | **CONFIRMED** no install-specific inventory or stop command. **NOT REPRODUCED** for clean SIGINT on the Linux baseline: actual dry worker and locks disappeared. | Two simultaneous npm trees, stale/cross-install records, wrapper-only termination, actual group SIGINT and a literal terminal Ctrl+C replay. Native console closure still needs Windows. |
+| Owner phone starts without policy review / missing session not shown | **CONFIRMED.** A legacy linked owner fixture ran without confirmation; initial status had no session checklist. | The signed-in owner confirms the effective `business.respond.mode`; use `allowlist` for first tests. No requested pairing number, LID or Cloud phone ID is treated as a verified phone number. Missing-session real workers link silently first. Restart, changed settings/keys, retries and a late owner connection cannot bypass the check. |
+
+### Verification and files
+
+Run `node --test test/94-local-first-run.test.js test/95-local-processes.test.js` for the new regressions; `test/93-local-control.test.js` is unchanged. Optional: `python3 test/fixtures/local-console.py` on a POSIX PTY; `node test/browser/local-first-run.mjs` with the same offline Chromium settings as the original browser test. The PTY runs actual opted-in `npm start` and a real dry worker, sends the terminal Ctrl+C character, and checks all three reported PIDs and both locks without displaying the terminal transcript.
+
+| Files changed (relative to the pre-fix reference) | Purpose |
+|---|---|
+| `platform/local/{supervisor,worker,worker-env,worker-log,server}.js` | Bounded private diagnostics, causes/retries, serialized control operations, guarded worker boot. |
+| `platform/local/{database,database-task,start-checklist,settings}.js`, `platform/local/public/{index.html,app.js}` | Isolated scan and explicit repair, pre-start session/policy checks and owner UI. |
+| `platform/local/processes.js`, `scripts/local-processes.js`, `package.json` | Installation-bound command channel, verified ancestor vs worker and graceful stop. |
+| `src/utils/{db,dbFiles,dbImages,dbPresence,dbSnapshots,tenantStore,windowsDbFiles}.js`, `src/services/dbBackup.js` | Schema-only fresh image, strict local writer, durability and snapshot verification. |
+| `scripts/doctor.js`, `src/services/{health,modelCatalog,profile}.js`, `src/transport/baileys.js` | Read-only reporting, transient inference and feature validation; last-moment account gate. |
+| `test/{94-local-first-run,95-local-processes}.test.js`, `test/fixtures/{local-fail.mjs,local-console.py}`, `test/browser/local-first-run.mjs` | Fake DB/provider replays, real subprocesses, private PTY and browser regressions. |
+| `README.md`, `docs/{local-control,tenant-database-safety}.md` | Operator commands, recovery boundaries, evidence and device-only checks. |
+
+**Fix-pass results (fake data only):** `npm test` **1,461/1,461**; zero failures, cancellations or skips (all 1,440 existing tests unchanged plus 21 new tests). `npm run eval`: **110/110** recorded conversations and **18/18** media scenarios, no live provider. Both real Chromium journeys and the private PTY replay passed. Migration lint 1–3, database compatibility **22/22**, disposable PostgreSQL **151/151** across 15 files; test server stopped. Staged and tracked-tree secret scans passed.
+
+**Native sign-off remains open.** In addition to the laptop checklist above: use a disposable adopt/restore on the target NTFS volume and backup drive. Check write-through moves under the real filesystem/antivirus, ACL inheritance, PowerShell/CIM ancestry, Job Object assignment, Ctrl+C **and closing the console**. Verify the real handset’s linked account, silent pairing and allowlisted answer. Linux mocks, a dry worker and fake catalogs cannot establish those results or the cause of the original laptop exit.

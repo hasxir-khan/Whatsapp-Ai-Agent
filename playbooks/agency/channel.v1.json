@@ -1,0 +1,44 @@
+{
+  "id": "agency-channel",
+  "version": 1,
+  "industry": "agency",
+  "topic": "channel",
+  "appliesWhen": {
+    "stages": [
+      "advisor"
+    ],
+    "intents": [
+      "channels",
+      "attribution"
+    ]
+  },
+  "requiredFacts": [
+    "business.name"
+  ],
+  "steps": [
+    "Use a separate tracked link per channel. Match actual spend to the same source and window.",
+    "Compare tracked referrals by received orders, not by how senior a contact sounded.",
+    "Compare paid order value, not just conversations. Attribution is not proof of lift."
+  ],
+  "wording": {
+    "en": "How did you first hear about {{business.name}}?",
+    "roman-ur": "Aap ko {{business.name}} ka pehli baar kahan se pata chala?",
+    "ur": "آپ کو {{business.name}} کا پہلی بار کہاں سے پتا چلا؟"
+  },
+  "neverSay": [
+    "No fabricated scarcity, testimonials, comparisons or savings.",
+    "No unlisted price, promise or policy exception."
+  ],
+  "author": "Project editorial draft",
+  "reviewer": null,
+  "status": "draft",
+  "approval": null,
+  "changelog": [
+    "v1: Original working draft; awaiting independent industry and language review."
+  ],
+  "guidance": {
+    "en": "Tag the portfolio link separately from partner introductions. Use paid project value, not the pipeline, against spend.",
+    "roman-ur": "Portfolio link ko partner ke taaruf se alag darj karein. Kharch ke samne ada shuda project rakhein, pipeline nahin.",
+    "ur": "پورٹ فولیو کے لنک کو ساتھی کے تعارف سے الگ درج کریں۔ خرچ کے سامنے ادا شدہ منصوبہ رکھیں، ممکنہ کام نہیں۔"
+  }
+}

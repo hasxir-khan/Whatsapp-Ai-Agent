@@ -1,0 +1,44 @@
+{
+  "id": "generic-terms",
+  "version": 1,
+  "industry": "generic",
+  "topic": "terms",
+  "appliesWhen": {
+    "stages": [
+      "advisor"
+    ],
+    "intents": [
+      "payments",
+      "receivables"
+    ]
+  },
+  "requiredFacts": [
+    "policy.paymentTerms"
+  ],
+  "steps": [
+    "Separate recorded receipts from proof awaiting review.",
+    "Label balance age separately from lateness unless a due date is on record.",
+    "State only the written payment terms; agree a due date before describing a balance as overdue."
+  ],
+  "wording": {
+    "en": "Our written payment terms are: {{policy.paymentTerms}}. Which part would you like clarified?",
+    "roman-ur": "Hamari likhi hui adaigi ki sharaait: {{policy.paymentTerms}}. Kis baat ki wazahat chahiye?",
+    "ur": "ہماری تحریری ادائیگی کی شرائط: {{policy.paymentTerms}}۔ کس بات کی وضاحت چاہیے؟"
+  },
+  "neverSay": [
+    "No fabricated scarcity, testimonials, comparisons or savings.",
+    "No unlisted price, promise or policy exception."
+  ],
+  "author": "Project editorial draft",
+  "reviewer": null,
+  "status": "draft",
+  "approval": null,
+  "changelog": [
+    "v1: Original working draft; awaiting independent industry and language review."
+  ],
+  "guidance": {
+    "en": "Reconcile recorded receipts and written due dates before chasing payment.",
+    "roman-ur": "Taqaza karne se pehle darj adaigi aur likhi hui tareekh milayein.",
+    "ur": "تقاضا کرنے سے پہلے درج ادائیگی اور تحریری تاریخ ملائیں۔"
+  }
+}

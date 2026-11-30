@@ -8,6 +8,7 @@
 // or to plain text.
 
 import crypto from 'node:crypto';
+import { ttsFault, ttsReason } from './ttsFailure.js';
 import WebSocket from 'ws';
 
 const TRUSTED_CLIENT_TOKEN = '6A5AA1D4EAFF4E9FB37E23D68491D6F4';
@@ -61,13 +62,15 @@ function buildSsml(text, voice, { rate = 0, pitch = 0, volume = 0 } = {}) {
  * @param {string} opts.voice e.g. 'en-US-AriaNeural'
  * @returns {Promise<Buffer>} MP3 audio
  */
-export function synthesizeEdge(text, { voice = 'en-US-AriaNeural', rate = 0, pitch = 0, volume = 0, timeoutMs = 30000 } = {}) {
+export function synthesizeEdge(text, { voice = 'en-US-AriaNeural', rate = 0, pitch = 0, volume = 0, timeoutMs = 30000, signal, beforeRequest } = {}) {
   let lastError = null;
 
   return (async () => {
     for (const base of WSS_ENDPOINTS) {
+      signal?.throwIfAborted();
+      beforeRequest?.();
       try {
-        return await synthesizeOnce(text, { voice, rate, pitch, volume, timeoutMs, base });
+        return await synthesizeOnce(text, { voice, rate, pitch, volume, timeoutMs, base, signal });
       } catch (err) {
         lastError = err;
         // A rejected handshake on the first host usually means try the next one
@@ -78,7 +81,13 @@ export function synthesizeEdge(text, { voice = 'en-US-AriaNeural', rate = 0, pit
   })();
 }
 
-function synthesizeOnce(text, { voice, rate, pitch, volume, timeoutMs, base }) {
+// A rejected handshake isn't evidence of a bad clock without a discrepant server Date.
+export function edgeRejection(status, date, now = Date.now()) {
+  if (Math.abs(Date.parse(date) - now) >= 5 * 60000) return 'clock_skew';
+  return status >= 500 ? 'network' : ttsReason(new Error('handshake'), status);
+}
+
+function synthesizeOnce(text, { voice, rate, pitch, volume, timeoutMs, base, signal }) {
   return new Promise((resolve, reject) => {
     const connectionId = uuidNoDash();
     const requestId = uuidNoDash();
@@ -96,6 +105,7 @@ function synthesizeOnce(text, { voice, rate, pitch, volume, timeoutMs, base }) {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      signal?.removeEventListener('abort', abort);
       try {
         ws?.close();
       } catch {
@@ -105,7 +115,9 @@ function synthesizeOnce(text, { voice, rate, pitch, volume, timeoutMs, base }) {
       else resolve(value);
     };
 
-    const timer = setTimeout(() => finish(new Error('edge-tts timeout')), timeoutMs);
+    const abort = () => finish(new Error('edge-tts timeout'));
+    const timer = setTimeout(abort, timeoutMs);
+    signal?.addEventListener('abort', abort, { once: true });
 
     try {
       ws = new WebSocket(url, {
@@ -177,7 +189,8 @@ function synthesizeOnce(text, { voice, rate, pitch, volume, timeoutMs, base }) {
 
     ws.on('error', (err) => finish(err));
     ws.on('unexpected-response', (_req, res) => {
-      finish(new Error(`edge-tts rejected (HTTP ${res?.statusCode})`));
+      res.resume();
+      finish(ttsFault(edgeRejection(res.statusCode, res.headers?.date)));
     });
     ws.on('close', () => {
       if (!settled) {

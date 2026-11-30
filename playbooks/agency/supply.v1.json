@@ -1,0 +1,42 @@
+{
+  "id": "agency-supply",
+  "version": 1,
+  "industry": "agency",
+  "topic": "supply",
+  "appliesWhen": {
+    "stages": [
+      "advisor"
+    ],
+    "intents": [
+      "restock",
+      "supplier"
+    ]
+  },
+  "requiredFacts": [],
+  "steps": [
+    "Count usable stock, confirm supplier lead time and check team hours, subcontractor cost and scope boundaries.",
+    "For outsourced production, verify vendor turnaround; do not treat unconfirmed hours as stock.",
+    "Compare expected usage during lead time with stock on hand. A reorder point is not an order."
+  ],
+  "wording": {
+    "en": "What quantity do you need? We can check availability before you decide.",
+    "roman-ur": "Kitni miqdaar chahiye? Faislay se pehle dastiyabi dekh lete hain.",
+    "ur": "کتنی مقدار چاہیے؟ فیصلے سے پہلے دستیابی دیکھ لیتے ہیں۔"
+  },
+  "neverSay": [
+    "No fabricated scarcity, testimonials, comparisons or savings.",
+    "No unlisted price, promise or policy exception."
+  ],
+  "author": "Project editorial draft",
+  "reviewer": null,
+  "status": "draft",
+  "approval": null,
+  "changelog": [
+    "v1: Original working draft; awaiting independent industry and language review."
+  ],
+  "guidance": {
+    "en": "Check booked team hours and subcontractor lead time against the next milestone. Do not treat hours as physical stock.",
+    "roman-ur": "Team ke booked ghante aur bahar ke kaam ka waqt aglay marhalay se milayein. Ghanton ko maal ka stock na samjhein.",
+    "ur": "عملے کے مختص گھنٹے اور بیرونی کام کا وقت اگلے مرحلے سے ملائیں۔ گھنٹوں کو مال کا ذخیرہ نہ سمجھیں۔"
+  }
+}

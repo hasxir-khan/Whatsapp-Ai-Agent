@@ -1,0 +1,44 @@
+{
+  "id": "generic-channel",
+  "version": 1,
+  "industry": "generic",
+  "topic": "channel",
+  "appliesWhen": {
+    "stages": [
+      "advisor"
+    ],
+    "intents": [
+      "channels",
+      "attribution"
+    ]
+  },
+  "requiredFacts": [
+    "business.name"
+  ],
+  "steps": [
+    "Use a separate tracked link per channel. Match actual spend to the same source and window.",
+    "Use the same attribution rule for every channel and keep untracked arrivals separate.",
+    "Compare paid order value, not just conversations. Attribution is not proof of lift."
+  ],
+  "wording": {
+    "en": "How did you first hear about {{business.name}}?",
+    "roman-ur": "Aap ko {{business.name}} ka pehli baar kahan se pata chala?",
+    "ur": "آپ کو {{business.name}} کا پہلی بار کہاں سے پتا چلا؟"
+  },
+  "neverSay": [
+    "No fabricated scarcity, testimonials, comparisons or savings.",
+    "No unlisted price, promise or policy exception."
+  ],
+  "author": "Project editorial draft",
+  "reviewer": null,
+  "status": "draft",
+  "approval": null,
+  "changelog": [
+    "v1: Original working draft; awaiting independent industry and language review."
+  ],
+  "guidance": {
+    "en": "Match spend and tracked arrivals for the same period before comparing channels.",
+    "roman-ur": "Zariye milane se pehle aik hi muddat ka kharch aur tracked amad dekhein.",
+    "ur": "ذرائع کے موازنے سے پہلے ایک ہی مدت کا خرچ اور درج آمد دیکھیں۔"
+  }
+}

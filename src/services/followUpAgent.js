@@ -1,3 +1,5 @@
+import { eligiblePlaybook } from '../playbooks/runtime.js';
+import { responseState } from './respond.js';
 // src/services/followUpAgent.js
 // The follow-up agent (Phase 3, behind features.followUpAgent).
 //
@@ -54,7 +56,7 @@ export function candidates(now = new Date()) {
     if (!contact) continue;
     if (contact.is_blocked) continue;
     if (isOptedOut(number)) continue; // "stop" is forever, not until the next stage
-    if (contact.bot_paused_until && new Date(contact.bot_paused_until) > now) continue; // owner has it
+    if (responseState(contact.number, now, contact).paused) continue; // owner has it
     if (contact.assigned_to) continue; // a teammate owns this chat
 
     if ((lead.score || 0) < minScore) continue;
@@ -139,7 +141,16 @@ export function catalogPrice(itemName) {
  * Build the nudge. Deterministic: no tokens, no invention, same input → same
  * message.
  */
-export function buildFollowUp({ contact = {}, lead = {}, stage = 24, attempt = 1 } = {}) {
+function followUpPlay({ contact = {}, lead = {}, attempt = 1 }) {
+  return eligiblePlaybook({
+    stage: 'quiet', intent: attempt >= 2 ? 'final' : 'followup',
+    itemHint: lead.project_type || lead.quote_item, lang: contact.language || 'en',
+  });
+}
+export function buildFollowUp(input = {}) {
+  return followUpPlay(input)?.text || legacyFollowUp(input);
+}
+function legacyFollowUp({ contact = {}, lead = {}, attempt = 1 }) {
   const lang = contact.language || 'en';
   const name = firstName(contact);
   const item = lead.project_type || lead.quote_item || null;
@@ -197,13 +208,15 @@ export async function runFollowUpAgent({ transport, now = new Date(), dryRun = f
   const results = { drafted: 0, sent: 0, skipped: 0, drafts: [] };
 
   for (const candidate of list) {
-    const text = buildFollowUp({
+    const input = {
       contact: candidate.contact,
       lead: { ...candidate.lead, number: candidate.number },
       stage: candidate.stage,
       attempt: candidate.attempt,
-    });
-    const reason = `quiet ${candidate.stage}h · score ${candidate.lead.score}`;
+    };
+    const play = followUpPlay(input), text = play?.text || legacyFollowUp(input);
+    const reason = `quiet ${candidate.stage}h · score ${candidate.lead.score}` +
+      (play ? ` · playbook ${play.ref} ${candidate.attempt >= 2 ? 'final' : 'followup'}` : '');
 
     if (dryRun) {
       results.drafts.push({ number: candidate.number, text, reason });
@@ -264,6 +277,16 @@ export async function approveDraft({ id, transport, now = new Date() }) {
   if (!draft) return { ok: false, problem: 'not_found' };
   if (draft.status !== 'pending') return { ok: false, problem: `already_${draft.status}`, draft };
 
+  const cited = / · playbook ([a-z-]+@\d+) (final|followup)$/.exec(draft.reason || '');
+  if (cited) {
+    const play = followUpPlay({
+      contact: getContact(draft.number) || {}, lead: getLead(draft.number) || {}, attempt: cited[2] === 'final' ? 2 : 1,
+    });
+    if (!play || play.ref !== cited[1] || play.text !== draft.text) {
+      setDraftStatus(id, 'expired');
+      return { ok: false, problem: 'playbook_or_catalog_changed', draft };
+    }
+  }
   const outcome = await sendProactively({
     transport,
     number: draft.number,

@@ -1,0 +1,43 @@
+{
+  "id": "shop-qualification",
+  "version": 1,
+  "industry": "shop",
+  "topic": "qualification",
+  "appliesWhen": {
+    "stages": [
+      "lead",
+      "advisor"
+    ],
+    "intents": [
+      "qualify",
+      "funnel"
+    ]
+  },
+  "requiredFacts": [],
+  "steps": [
+    "Ask about size and intended use; note only what the buyer volunteers.",
+    "Ask about fit or intended use, not the shopper’s income.",
+    "Distinguish a request for details from a request to order."
+  ],
+  "wording": {
+    "en": "What size and intended use would work for you?",
+    "roman-ur": "Aap ke liye kaun sa size aur istemal munasib hai?",
+    "ur": "آپ کے لیے کون سا سائز اور استعمال مناسب ہے؟"
+  },
+  "neverSay": [
+    "No fabricated scarcity, testimonials, comparisons or savings.",
+    "No unlisted price, promise or policy exception."
+  ],
+  "author": "Project editorial draft",
+  "reviewer": null,
+  "status": "draft",
+  "approval": null,
+  "changelog": [
+    "v1: Original working draft; awaiting independent industry and language review."
+  ],
+  "guidance": {
+    "en": "Ask for intended use and size before suggesting a variant. Check the shelf count for that variant.",
+    "roman-ur": "Variant batane se pehle istemal aur size poochhein. Usi variant ki shelf par ginti karein.",
+    "ur": "قسم تجویز کرنے سے پہلے استعمال اور سائز پوچھیں۔ اسی قسم کی شیلف پر گنتی کریں۔"
+  }
+}

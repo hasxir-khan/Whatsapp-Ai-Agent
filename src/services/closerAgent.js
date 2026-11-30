@@ -1,3 +1,4 @@
+import { eligiblePlaybook, mentionedItem } from '../playbooks/runtime.js';
 // src/services/closerAgent.js
 // The closer (features.closerAgent).
 //
@@ -156,6 +157,10 @@ function firstFaqMatch(text = '') {
  * invented.
  */
 export function buildObjectionReply({ kind, attempt = 1, lang = 'en', text = '', discount = null } = {}) {
+  if (featureOn('playbooks') && !discount && attempt < config.closer.maxAttempts) {
+    const match = eligiblePlaybook({ stage: 'objection', intent: kind, itemHint: mentionedItem(text), lang });
+    if (match) return match.text;
+  }
   const item = headlineItem(text);
   const price = item ? fmtPrice(item.price, business().currency) : null;
   const faq = firstFaqMatch(text) || (kind === 'trust' ? trustFact() : null);

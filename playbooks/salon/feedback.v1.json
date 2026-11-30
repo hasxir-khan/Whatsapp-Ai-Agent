@@ -1,0 +1,44 @@
+{
+  "id": "salon-feedback",
+  "version": 1,
+  "industry": "salon",
+  "topic": "feedback",
+  "appliesWhen": {
+    "stages": [
+      "completed",
+      "advisor"
+    ],
+    "intents": [
+      "order",
+      "booking",
+      "review"
+    ]
+  },
+  "requiredFacts": [],
+  "steps": [
+    "Ask for honest feedback after fulfilment, regardless of sentiment.",
+    "Ask about the visit, not whether the customer looks better.",
+    "Record the response; do not write a review for the customer or tie a reward to praise."
+  ],
+  "wording": {
+    "en": "How did it go? An honest rating would help us understand your experience.",
+    "roman-ur": "Tajurba kaisa raha? Aap ki sachchi rating se hamein samajhne mein madad milegi.",
+    "ur": "تجربہ کیسا رہا؟ آپ کی دی ہوئی درجہ بندی سے ہمیں سمجھنے میں مدد ملے گی۔"
+  },
+  "neverSay": [
+    "No fabricated scarcity, testimonials, comparisons or savings.",
+    "No unlisted price, promise or policy exception."
+  ],
+  "author": "Project editorial draft",
+  "reviewer": null,
+  "status": "draft",
+  "approval": null,
+  "changelog": [
+    "v1: Original working draft; awaiting independent industry and language review."
+  ],
+  "guidance": {
+    "en": "Ask privately about timing and service after the visit. A public rating or photo must be optional.",
+    "roman-ur": "Visit ke baad waqt aur service ki raye niji tor par poochhein. Awaami rating ya tasveer ikhtiyari ho.",
+    "ur": "ملاقات کے بعد وقت اور خدمت کی رائے نجی طور پر پوچھیں۔ عوامی درجہ بندی یا تصویر اختیاری ہو۔"
+  }
+}

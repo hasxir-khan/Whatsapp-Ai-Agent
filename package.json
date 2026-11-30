@@ -1,6 +1,6 @@
 {
   "name": "whatsapp-self-knowledge-assistant",
-  "version": "9.8.0",
+  "version": "9.19.0",
   "description": "Multi-user WhatsApp AI assistant: every user gets their own keys, business profile and session. Speaks 86 languages, scores leads, answers missed calls in chat, and never loses a reply to a bad connection.",
   "main": "src/index.js",
   "type": "module",
@@ -8,15 +8,33 @@
     "node": ">=20"
   },
   "scripts": {
+    "platform:migrate-db": "node platform/scripts/database.js migrate",
+    "platform:backup-db": "node platform/scripts/database.js backup",
+    "platform:verify-db-security": "node platform/scripts/database.js verify",
+    "platform:doctor-db": "node platform/scripts/database.js doctor",
+    "platform:lint-db": "node platform/scripts/database.js lint",
+    "platform:test-db": "node --test platform/tests/*.test.js",
+    "platform:test-postgres": "node platform/tests/platform-suite.js",
+    "platform:benchmark-db": "node platform/tests/benchmark.js",
     "start": "node src/index.js",
+    "local:procs": "node scripts/local-processes.js procs",
+    "local:stop": "node scripts/local-processes.js stop",
+    "start:platform": "node scripts/local-control.js",
     "webhooks": "node scripts/webhooks.js",
     "dev": "node --watch src/index.js",
     "dry": "DRY_RUN=1 ENABLE_WEB=1 node src/index.js",
+    "voice:test": "node scripts/voice-test.js",
     "doctor": "node scripts/doctor.js",
+    "eval": "node scripts/eval.js",
     "chat": "node scripts/simulate.js",
     "session": "node scripts/session-backup.js",
-    "test": "node --test test/*.test.js",
-    "demo": "node scripts/seed-demo.js && DRY_RUN=1 DATA_DIR=./data/demo ENABLE_WEB=1 node src/index.js",
+    "test": "node --test test/*.test.js platform/tests/legal*.test.js",
+    "benchmark:dashboard": "node scripts/benchmark-dashboard.mjs",
+    "hooks": "node scripts/install-hooks.js",
+    "scan": "node scripts/scan-secrets.js --all --history",
+    "prepare": "node scripts/install-hooks.js",
+    "demo": "node scripts/demo.js",
+    "brain": "node scripts/brain-demo.js",
     "seed": "node scripts/seed-demo.js",
     "tenant": "node scripts/tenant.js",
     "all": "node scripts/run-all.js",
@@ -24,9 +42,14 @@
     "doctor:all": "node scripts/doctor.js all",
     "doctor:live": "node scripts/doctor.js all --live",
     "backup": "node scripts/backup.js",
+    "db:restore-test": "node scripts/db-restore-test.js",
     "restore": "node scripts/restore.js",
     "templates": "node scripts/tenant.js templates",
-    "setup": "node scripts/tenant.js setup"
+    "setup": "node scripts/tenant.js setup",
+    "index-images": "node scripts/index-images.js",
+    "platform": "node platform/index.js",
+    "playbooks:validate": "node scripts/playbooks.js validate",
+    "playbooks:review": "node scripts/playbooks.js review"
   },
   "keywords": [
     "whatsapp",
@@ -42,17 +65,31 @@
   "license": "MIT",
   "dependencies": {
     "@hapi/boom": "^9.1.4",
-    "@whiskeysockets/baileys": "^6.7.9",
+    "@xmldom/xmldom": "0.8.15",
+    "ajv": "8.20.0",
+    "arabic-persian-reshaper": "^1.0.1",
     "dotenv": "^16.4.5",
     "franc": "^6.2.0",
-    "mammoth": "^1.12.0",
+    "jsonc-parser": "3.3.1",
+    "jszip": "3.10.1",
     "pdf-parse": "^2.4.5",
+    "pdfkit": "^0.20.2",
+    "pg": "^8.23.1",
     "pino": "^9.5.0",
     "qrcode": "^1.5.4",
     "sql.js": "^1.12.0",
     "ws": "^8.18.0"
   },
   "optionalDependencies": {
-    "ffmpeg-static": "^5.2.0"
+    "@modelcontextprotocol/sdk": "^1.0.0",
+    "@whiskeysockets/baileys": "^6.7.9",
+    "@xenova/transformers": "^2.17.2",
+    "ffmpeg-static": "^5.2.0",
+    "koffi": "3.3.8"
+  },
+  "devDependencies": {
+    "@napi-rs/canvas": "^0.1.80",
+    "jsqr": "^1.4.0",
+    "pngjs": "^7.0.0"
   }
 }

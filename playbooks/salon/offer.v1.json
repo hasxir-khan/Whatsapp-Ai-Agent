@@ -1,0 +1,44 @@
+{
+  "id": "salon-offer",
+  "version": 1,
+  "industry": "salon",
+  "topic": "offer",
+  "appliesWhen": {
+    "stages": [
+      "advisor"
+    ],
+    "intents": [
+      "offer",
+      "discount"
+    ]
+  },
+  "requiredFacts": [
+    "offer.text"
+  ],
+  "steps": [
+    "Check contribution after variable cost before considering the owner’s offer.",
+    "Include chair time and consumables; a fully booked slot is not spare capacity.",
+    "If cost or the discount limit is missing, collect it; do not propose a price cut."
+  ],
+  "wording": {
+    "en": "Our listed offer reads: {{offer.text}}. Would you like the details?",
+    "roman-ur": "Darj peshkash yeh hai: {{offer.text}}. Tafseel chahiye?",
+    "ur": "درج پیشکش یہ ہے: {{offer.text}}۔ کیا تفصیل چاہیے؟"
+  },
+  "neverSay": [
+    "No fabricated scarcity, testimonials, comparisons or savings.",
+    "No unlisted price, promise or policy exception."
+  ],
+  "author": "Project editorial draft",
+  "reviewer": null,
+  "status": "draft",
+  "approval": null,
+  "changelog": [
+    "v1: Original working draft; awaiting independent industry and language review."
+  ],
+  "guidance": {
+    "en": "Count materials and paid stylist time per appointment before testing an off-peak offer.",
+    "roman-ur": "Kam rush ka offer aazmane se pehle har appointment ka saman aur stylist ka ada shuda waqt ginein.",
+    "ur": "کم رش کی پیشکش آزمانے سے پہلے ہر نشست کا سامان اور کاریگر کا ادا شدہ وقت گنیں۔"
+  }
+}

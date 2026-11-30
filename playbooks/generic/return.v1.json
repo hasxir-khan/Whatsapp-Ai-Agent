@@ -1,0 +1,44 @@
+{
+  "id": "generic-return",
+  "version": 1,
+  "industry": "generic",
+  "topic": "return",
+  "appliesWhen": {
+    "stages": [
+      "dormant",
+      "advisor"
+    ],
+    "intents": [
+      "past",
+      "cold",
+      "repeat"
+    ]
+  },
+  "requiredFacts": [],
+  "steps": [
+    "Use only a consented audience; a past purchase alone is not permission.",
+    "Use a neutral invitation; no claims that the owner misses the customer personally.",
+    "Invite a reply without naming a past purchase or assuming the same need."
+  ],
+  "wording": {
+    "en": "Would you like current details, or would you prefer no more updates?",
+    "roman-ur": "Ab ki tafseel chahiye ya mazeed paigham na bhejein?",
+    "ur": "کیا آپ موجودہ تفصیل چاہیں گے یا مزید پیغام نہ بھیجیں؟"
+  },
+  "neverSay": [
+    "No fabricated scarcity, testimonials, comparisons or savings.",
+    "No unlisted price, promise or policy exception."
+  ],
+  "author": "Project editorial draft",
+  "reviewer": null,
+  "status": "draft",
+  "approval": null,
+  "changelog": [
+    "v1: Original working draft; awaiting independent industry and language review."
+  ],
+  "guidance": {
+    "en": "Check explicit permission before drafting an invitation to return.",
+    "roman-ur": "Wapsi ka paigham tayyar karne se pehle wazeh ijazat dekhein.",
+    "ur": "واپسی کا پیغام تیار کرنے سے پہلے واضح اجازت دیکھیں۔"
+  }
+}

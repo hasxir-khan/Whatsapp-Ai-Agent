@@ -1,0 +1,8 @@
+[
+  { "language": "ar", "text": "مرحبا أنا أريد هذا المنتج من فضلك", "duration": 6 },
+  { "language": "bo", "text": "བོད་ཡིག བོད་སྐད བོད་ཡུལ", "duration": 6 },
+  { "language": "hu", "text": "Szeretnék rendelni egy tortát születésnapra.", "duration": 6 },
+  { "language": "hu", "text": "[noise] ha ha ha", "duration": 6, "language_probability": 0.12 },
+  { "language": "ps", "text": "زه غواړم چې پښتو خبرې وکړم", "duration": 6 },
+  { "language": "unrecognized-fixture", "text": "hmm hmm hmm hmm", "duration": 6 }
+]

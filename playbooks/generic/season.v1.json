@@ -1,0 +1,42 @@
+{
+  "id": "generic-season",
+  "version": 1,
+  "industry": "generic",
+  "topic": "season",
+  "appliesWhen": {
+    "stages": [
+      "advisor"
+    ],
+    "intents": [
+      "plan",
+      "season"
+    ]
+  },
+  "requiredFacts": [],
+  "steps": [
+    "School, wedding and sales seasons vary by area. For Ramadan and Eid verify lunar dates locally before scheduling.",
+    "Verify school and wedding dates locally; omit a date rather than publish a guess.",
+    "Prepare an owner-only calendar draft; do not infer demand from the occasion."
+  ],
+  "wording": {
+    "en": "Which date are you planning for? We can check the details before confirming.",
+    "roman-ur": "Aap kis tareekh ki tayyari kar rahe hain? Tasdeeq se pehle tafseel dekh lete hain.",
+    "ur": "آپ کس تاریخ کی تیاری کر رہے ہیں؟ تصدیق سے پہلے تفصیل دیکھ لیتے ہیں۔"
+  },
+  "neverSay": [
+    "No fabricated scarcity, testimonials, comparisons or savings.",
+    "No unlisted price, promise or policy exception."
+  ],
+  "author": "Project editorial draft",
+  "reviewer": null,
+  "status": "draft",
+  "approval": null,
+  "changelog": [
+    "v1: Original working draft; awaiting independent industry and language review."
+  ],
+  "guidance": {
+    "en": "Verify the local calendar and capacity; Ramadan and Eid lunar dates need confirmation.",
+    "roman-ur": "Maqami calendar aur gunjaish dekhein; Ramadan aur Eid ki qamri tareekhon ki tasdeeq karein.",
+    "ur": "مقامی کیلنڈر اور گنجائش دیکھیں؛ رمضان اور عید کی قمری تاریخوں کی تصدیق کریں۔"
+  }
+}

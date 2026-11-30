@@ -1,3 +1,4 @@
+import { responseState } from './respond.js';
 // src/services/memory.js
 // Long-term memory. Three layers, all persisted:
 //   1. recent turns        → verbatim, last ~16 messages
@@ -65,8 +66,8 @@ export function saveAssistantTurn(number, content, kind = 'text', meta = null) {
   saveMessage(number, 'assistant', content, kind, meta);
 }
 
-export function saveOwnerTurn(number, content) {
-  saveMessage(number, 'owner', content, 'text');
+export function saveOwnerTurn(number, content, now) {
+  saveMessage(number, 'owner', content, 'text', null, now);
 }
 
 /** Everything the AI needs to know about this person right now. */
@@ -99,7 +100,7 @@ export function getDossier(number, { recentLimit = config.llm.historyTurns } = {
     assignedTo: contact.assigned_to || null,
     messageCount: total,
     isBlocked: !!contact.is_blocked,
-    pausedUntil: contact.bot_paused_until || null,
+    pausedUntil: responseState(number, Date.now(), contact).pausedUntil,
     notes: contact.notes || '',
     firstSeen: contact.first_seen || null,
     lastSeen: contact.last_seen || null,
@@ -182,7 +183,7 @@ export function buildHistoryMessages(dossier, limit = config.llm.historyTurns) {
     } else if (msg.role === 'owner') {
       // The owner replying personally is important context — the bot should
       // not contradict what he said.
-      out.push({ role: 'assistant', content: `(Hashir himself replied: ${String(msg.content).slice(0, 500)})` });
+      out.push({ role: 'assistant', content: `(the owner replied himself: ${String(msg.content).slice(0, 500)})` });
     }
   }
   // Models dislike two consecutive user turns — merge them

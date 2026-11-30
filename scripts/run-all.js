@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { readConfigJson } from '../src/config/json.js';
 // scripts/run-all.js
 // Runs every tenant (every user of this bot) side by side, each in its own
 // process with its own keys, WhatsApp session, database and dashboard port.
@@ -8,13 +9,14 @@
 //
 // One crash never takes the others down: each tenant restarts on its own.
 
+import { childBase, platformManaged } from '../src/services/workerEnv.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 
 const ROOT = process.cwd();
-const TENANTS = path.join(ROOT, 'tenants');
+const TENANTS = path.resolve(process.env.TENANTS_DIR || path.join(ROOT, 'tenants'));
 const REPO = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 
 const only = (() => {
@@ -31,13 +33,10 @@ function tenants() {
     .readdirSync(TENANTS)
     .filter((d) => fs.existsSync(path.join(TENANTS, d, 'tenant.json')))
     .map((d) => {
-      try {
-        return JSON.parse(fs.readFileSync(path.join(TENANTS, d, 'tenant.json'), 'utf8'));
-      } catch {
-        return null;
-      }
+      const meta = readConfigJson(path.join(TENANTS, d, 'tenant.json'));
+      return platformManaged(path.join(TENANTS, d), meta) ? null : meta;
     })
-    .filter((t) => t && t.enabled !== false)
+    .filter((t) => t && t.enabled !== false && !t.platformManaged)
     .filter((t) => !only || t.slug === only);
 }
 
@@ -54,7 +53,7 @@ const children = new Map();
 function envFor(t) {
   const dir = path.join(TENANTS, t.slug);
   return {
-    ...process.env,
+    ...childBase(),
     TENANT: t.slug,
     ENV_FILE: path.join(dir, '.env'),
     CONFIG_DIR: path.join(dir, 'config'),

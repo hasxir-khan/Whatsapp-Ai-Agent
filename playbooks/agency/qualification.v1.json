@@ -1,0 +1,43 @@
+{
+  "id": "agency-qualification",
+  "version": 1,
+  "industry": "agency",
+  "topic": "qualification",
+  "appliesWhen": {
+    "stages": [
+      "lead",
+      "advisor"
+    ],
+    "intents": [
+      "qualify",
+      "funnel"
+    ]
+  },
+  "requiredFacts": [],
+  "steps": [
+    "Ask about deliverable and deadline; note only what the buyer volunteers.",
+    "Ask who approves the brief and what deliverable counts as complete.",
+    "Distinguish a request for details from a request to order."
+  ],
+  "wording": {
+    "en": "What deliverable and deadline would work for you?",
+    "roman-ur": "Aap ke liye kaun sa deliverable aur deadline munasib hai?",
+    "ur": "آپ کے لیے کون سا مطلوبہ کام اور آخری تاریخ مناسب ہے؟"
+  },
+  "neverSay": [
+    "No fabricated scarcity, testimonials, comparisons or savings.",
+    "No unlisted price, promise or policy exception."
+  ],
+  "author": "Project editorial draft",
+  "reviewer": null,
+  "status": "draft",
+  "approval": null,
+  "changelog": [
+    "v1: Original working draft; awaiting independent industry and language review."
+  ],
+  "guidance": {
+    "en": "Ask for the deliverable, approval contact and deadline before scoping the job. Mark missing inputs explicitly.",
+    "roman-ur": "Kaam ka daira banane se pehle deliverable, manzoori dene wala aur deadline poochhein. Kami wazeh karein.",
+    "ur": "کام کا دائرہ بنانے سے پہلے مطلوبہ نتیجہ، منظوری دینے والا اور آخری تاریخ پوچھیں۔ کمی واضح کریں۔"
+  }
+}

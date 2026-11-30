@@ -3,6 +3,7 @@
 // restart, are timed to the *client's* waking hours, and stop the moment the
 // client replies. Max 2 nudges per lead so nobody gets spammed.
 
+import { responseDenial } from './respond.js';
 import { config } from '../config/env.js';
 import {
   addFollowUp, dueFollowUps, updateFollowUp, cancelFollowUps, pendingFollowUps,
@@ -44,6 +45,7 @@ function pickDueTime(number, hours) {
 }
 
 export function scheduleFollowUp(number, { hours = config.behavior.followUpHours, attempt = 1 } = {}) {
+  if (responseDenial(number)) return null;
   const existing = pendingFollowUps(number);
   if (existing.length >= MAX_ATTEMPTS) return null;
   if (existing.some((f) => f.attempt === attempt)) return null;
@@ -73,11 +75,7 @@ export function startFollowUpLoop(sock) {
 
     for (const row of due) {
       const contact = getContact(row.number);
-      if (!contact || contact.is_blocked) {
-        updateFollowUp(row.id, 'cancelled');
-        continue;
-      }
-      if (contact.bot_paused_until && new Date(contact.bot_paused_until) > new Date()) {
+      if (!contact || contact.is_blocked || responseDenial(row.number)) {
         updateFollowUp(row.id, 'cancelled');
         continue;
       }

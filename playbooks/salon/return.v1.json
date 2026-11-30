@@ -1,0 +1,44 @@
+{
+  "id": "salon-return",
+  "version": 1,
+  "industry": "salon",
+  "topic": "return",
+  "appliesWhen": {
+    "stages": [
+      "dormant",
+      "advisor"
+    ],
+    "intents": [
+      "past",
+      "cold",
+      "repeat"
+    ]
+  },
+  "requiredFacts": [],
+  "steps": [
+    "Use only a consented audience; a past purchase alone is not permission.",
+    "Invite a fresh enquiry; do not mention treatments or appearance in a win-back.",
+    "Invite a reply without naming a past purchase or assuming the same need."
+  ],
+  "wording": {
+    "en": "Would you like current details, or would you prefer no more updates?",
+    "roman-ur": "Ab ki tafseel chahiye ya mazeed paigham na bhejein?",
+    "ur": "کیا آپ موجودہ تفصیل چاہیں گے یا مزید پیغام نہ بھیجیں؟"
+  },
+  "neverSay": [
+    "No fabricated scarcity, testimonials, comparisons or savings.",
+    "No unlisted price, promise or policy exception."
+  ],
+  "author": "Project editorial draft",
+  "reviewer": null,
+  "status": "draft",
+  "approval": null,
+  "changelog": [
+    "v1: Original working draft; awaiting independent industry and language review."
+  ],
+  "guidance": {
+    "en": "Ask permission for appointment updates. Do not mention past treatments or assume a return interval.",
+    "roman-ur": "Appointment updates ki ijazat lein. Pichli services ka zikr ya wapsi ka waqfa farz na karein.",
+    "ur": "نشست کی معلومات کی اجازت لیں۔ پچھلی خدمات کا ذکر یا واپسی کا وقفہ فرض نہ کریں۔"
+  }
+}

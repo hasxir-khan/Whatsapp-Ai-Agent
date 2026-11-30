@@ -1,0 +1,45 @@
+{
+  "id": "restaurant-pricing",
+  "version": 1,
+  "industry": "restaurant",
+  "topic": "pricing",
+  "appliesWhen": {
+    "stages": [
+      "advisor"
+    ],
+    "intents": [
+      "pricing",
+      "ladder"
+    ]
+  },
+  "requiredFacts": [
+    "item.name",
+    "item.price"
+  ],
+  "steps": [
+    "Compare a like-for-like batch or tray, cost and fixed catalog price in one currency.",
+    "Check tray yield after trimming, not the price of uncooked ingredients alone.",
+    "Sort configured options by price. Show differences in scope, not invented savings."
+  ],
+  "wording": {
+    "en": "For {{item.name}}, the catalog shows {{item.price}}. Is that the option you meant?",
+    "roman-ur": "{{item.name}} ki catalog qeemat {{item.price}} hai. Kya aap isi ke baare mein pooch rahe thay?",
+    "ur": "{{item.name}} کی فہرستی قیمت {{item.price}} ہے۔ کیا آپ اسی کے بارے میں پوچھ رہے تھے؟"
+  },
+  "neverSay": [
+    "No fabricated scarcity, testimonials, comparisons or savings.",
+    "No unlisted price, promise or policy exception."
+  ],
+  "author": "Project editorial draft",
+  "reviewer": null,
+  "status": "draft",
+  "approval": null,
+  "changelog": [
+    "v1: Original working draft; awaiting independent industry and language review."
+  ],
+  "guidance": {
+    "en": "Use the same portion size and recipe yield when comparing listed trays. Ask what a batch actually produces.",
+    "roman-ur": "Darj trays milate waqt portion aur recipe ki paidawar aik jaisi rakhein. Poochhein aik batch se kitna nikalta hai.",
+    "ur": "درج ٹرے ملاتے وقت مقدار اور ترکیب کی پیداوار یکساں رکھیں۔ پوچھیں ایک کھیپ سے حقیقتاً کتنا کھانا نکلتا ہے۔"
+  }
+}

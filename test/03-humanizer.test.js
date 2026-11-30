@@ -26,14 +26,13 @@ test('short replies stay a single bubble', () => {
   assert.equal(bubbles.length, 1);
 });
 
-test('long replies are split into at most 3 bubbles', () => {
+test('long replies keep all their sentences in one bubble', () => {
   const long = Array.from({ length: 14 }, (_, i) => `Sentence number ${i + 1} explaining a detail about the project.`).join(' ');
   const bubbles = splitIntoBubbles(long);
-  assert.ok(bubbles.length >= 2 && bubbles.length <= 3, `got ${bubbles.length}`);
-  for (const b of bubbles) assert.ok(b.length <= 700);
+  assert.deepEqual(bubbles, [long]);
 });
 
-test('bullet lists survive splitting', () => {
+test('bullet lists survive formatting', () => {
   const text = 'Scope:\n• Login\n• Payments\n• Admin panel\n\nTimeline is 3 weeks and price is PKR 60,000.';
   const bubbles = splitIntoBubbles(text);
   assert.ok(bubbles.join('\n').includes('• Payments'));

@@ -1,10 +1,18 @@
 // src/core/humanizer.js
-// Makes the typing feel human: realistic "typing…" pauses, answers split into
-// 2–3 WhatsApp bubbles instead of one wall of text, read receipts, and an
+// Paces a single WhatsApp payload with a typing indicator, read receipts and an
 // optional quiet-hours window so it never replies like a machine at 3 a.m.
 
 import { config } from '../config/env.js';
 import { sendReliable } from '../services/outbox.js';
+import { replyTiming, planReplyDelay, createTypingSession, typingCapabilities, readDelayMs } from './timing.js';
+import { accepted } from '../services/traffic.js';
+import { blockExtra } from '../services/replyDelivery.js';
+import { needsTextNotice } from '../services/firstReplyDisclosure.js';
+import * as timeline from '../services/timeline.js';
+import * as providerTrace from '../services/providerTrace.js';
+import { isNumberHeavy, uniqueSentences } from './brevity.js';
+import { presenceChannel } from '../transport/contract.js';
+import { noteTyping } from '../services/transportAudit.js';
 
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -31,59 +39,13 @@ export function polish(text = '') {
     .replace(/^(here('|’)s|here is) (the|a|your) [^:\n]*:\s*/i, '')
     .trim();
 
-  return out;
+  return uniqueSentences(out);
 }
 
-/**
- * Split a reply into WhatsApp-sized bubbles.
- * People send 1 line, then 2 lines, then a list — not a 900 character block.
- */
-export function splitIntoBubbles(text, maxBubbles = config.bot.maxBubbles) {
-  const clean = polish(text);
-  if (!clean) return [];
-  if (clean.length <= 320) return [clean];
-
-  const paragraphs = clean.split(/\n{2,}/).map((p) => p.trim()).filter(Boolean);
-  const chunks = [];
-
-  for (const para of paragraphs) {
-    if (para.length <= 320) {
-      chunks.push(para);
-      continue;
-    }
-    // Long paragraph → sentence packing
-    const sentences = para.match(/[^.!?…\n]+[.!?…]+["')\]]*|\S[^.!?…\n]*$/g) || [para];
-    let buf = '';
-    for (const sentence of sentences) {
-      const s = sentence.trim();
-      if (!s) continue;
-      if ((buf + ' ' + s).trim().length > 320 && buf) {
-        chunks.push(buf.trim());
-        buf = s;
-      } else {
-        buf = (buf + ' ' + s).trim();
-      }
-    }
-    if (buf) chunks.push(buf.trim());
-  }
-
-  // Merge tiny tail chunks so we don't send five one-word bubbles
-  const merged = [];
-  for (const chunk of chunks) {
-    const last = merged[merged.length - 1];
-    if (last && (last.length < 45 || chunk.length < 30) && last.length + chunk.length < 380) {
-      merged[merged.length - 1] = `${last}\n${chunk}`;
-    } else {
-      merged.push(chunk);
-    }
-  }
-
-  if (merged.length <= maxBubbles) return merged;
-
-  // Too many bubbles → keep the first (maxBubbles-1) and merge the rest
-  const head = merged.slice(0, maxBubbles - 1);
-  const tail = merged.slice(maxBubbles - 1).join('\n\n');
-  return [...head, tail];
+/** Compatibility shape for callers that consume a list; never split an answer. */
+export function splitIntoBubbles(text) {
+  const body = polish(text);
+  return body ? [body] : [];
 }
 
 /** How long a human would take to read + type this. */
@@ -101,11 +63,41 @@ export function humanDelay({ replyText = '', incomingText = '', isVoice = false 
   );
 }
 
-async function setPresence(sock, jid, state) {
+export async function setPresence(sock, jid, state) {
   try {
-    await sock.sendPresenceUpdate(state, jid);
-  } catch {
+    // One place knows the argument order (see src/transport/contract.js): the
+    // transport's method is (jid, state), a raw socket's is (state, jid).
+    const channel = presenceChannel(sock);
+    if (!channel) return;
+    await channel.send(state, jid);
+    noteTyping({ jid, state, via: channel.via, order: channel.order, sock, ok: true });
+  } catch (err) {
+    noteTyping({ jid, state, via: 'unknown', order: 'broken', sock, ok: false, error: err?.message });
     /* presence is cosmetic — never fail a message because of it */
+  }
+}
+
+/**
+ * A reaction instead of a whole reply — for "ok", "thanks", "👍".
+ * @returns {Promise<boolean>} false when the transport cannot do it
+ */
+export async function sendReaction(sock, jid, key, emoji = '👍') {
+  if (!key) return false;
+  // The transport wrapper and a raw Baileys socket answer to different names;
+  // ask the capability matrix rather than guessing.
+  const cap = typingCapabilities(sock);
+  if (!cap.reactions) return false;
+  const messageKey = typeof key === 'string' ? { remoteJid: jid, id: key, fromMe: false } : key;
+  try {
+    if (typeof sock?.sendReaction === 'function') {
+      await sock.sendReaction(jid, messageKey, emoji);
+      return true;
+    }
+    // Baileys spells it as a message payload.
+    await sendReliable(sock, jid, { react: { text: emoji, key: messageKey } });
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -119,60 +111,117 @@ export async function markRead(sock, keys = []) {
 }
 
 /**
- * Send a reply like a person would: pause, show typing, send in 1–3 bubbles
- * with short gaps, then go back to "offline".
+ * Read receipt after 1–3 s, like someone glancing at the phone — not the
+ * instant the message lands. Returns a handle so a test (or shutdown) can flush
+ * it; nothing waits for it, because the customer should not wait for a tick.
+ *
+ * @returns {{at:number, done:Promise<void>, cancel:()=>void}}
  */
-export async function sendHuman(sock, jid, text, { incomingText = '', voice = null } = {}) {
-  const bubbles = splitIntoBubbles(text);
-  if (!bubbles.length) return [];
-
-  const sent = [];
-  for (let i = 0; i < bubbles.length; i++) {
-    const bubble = bubbles[i];
-    await setPresence(sock, jid, 'composing');
-    const delay = humanDelay({
-      replyText: bubble,
-      incomingText: i === 0 ? incomingText : '',
-      isVoice: !!voice,
-    });
-    await sleep(delay);
-
-    if (voice && i === bubbles.length - 1 && voice.buffer) {
-      await setPresence(sock, jid, 'recording');
-      await sleep(rand(900, 1800));
-      try {
-        const msg = await sendReliable(sock, jid, voice.payload);
-        sent.push(msg);
-      } catch {
-        // Voice note refused (permanent) — fall back to the same text
-        await sendReliable(sock, jid, { text: bubble }).catch(() => {});
-      }
-    } else {
-      await setPresence(sock, jid, 'paused');
-      const msg = await sendReliable(sock, jid, { text: bubble });
-      sent.push(msg);
-    }
-
-    if (i < bubbles.length - 1) await sleep(rand(600, 1500));
+export function scheduleRead(sock, keys = [], { chat = null, shouldRead = () => true } = {}) {
+  const timing = replyTiming();
+  if (timing.enabled === false) {
+    return { at: 0, done: shouldRead() ? markRead(sock, keys) : Promise.resolve(), cancel: () => {} };
   }
+  const at = readDelayMs(timing);
+  let timer = null;
+  let cancelled = false;
+  const done = new Promise((resolve) => {
+    timer = setTimeout(async () => {
+      if (cancelled || !shouldRead()) return resolve();
+      timeline.mark(chat, 'read');
+      await markRead(sock, keys);
+      resolve();
+    }, at);
+    timer.unref?.();
+  });
+  // In tests (and in a burst) the env scale makes this a few milliseconds.
+  return {
+    at,
+    done,
+    cancel: () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    },
+  };
+}
 
-  await setPresence(sock, jid, 'paused');
-  return sent;
+/** Timing changes presence and delay, never the number of customer messages. */
+export function needsReadableReply(jid, text) {
+  return isNumberHeavy(text) || /https?:\/\//i.test(text) || needsTextNotice(jid);
+}
+export async function sendHuman(sock, jid, text, {
+  incomingText = '', voice = null, session = null, receivedAt = null, chat = null,
+  shouldSend, preferText = false, verbatim = false,
+} = {}) {
+  const body = verbatim ? uniqueSentences(text).trim() : polish(text);
+  if (!body) return [];
+  const audio = !preferText && !needsReadableReply(jid, body) && voice?.payload?.audio;
+  const timing = replyTiming();
+  const key = chat || String(jid).split('@')[0];
+  const indicator = session || (timing.enabled && createTypingSession(sock, jid, {voice:!!audio,timing}));
+  const readyAt = Date.now();
+  try {
+    if (timing.enabled) {
+      markProviderDone(key, key);
+      if (receivedAt && readyAt - receivedAt > timing.holdingAfterMs && !audio) blockExtra('slow_holding');
+      const plan = planReplyDelay({text:body, voice:!!audio, receivedAt:receivedAt || indicator.startedAt, readyAt,timing});
+      if (plan.waitMs > 0) await sleep(plan.waitMs);
+      await indicator.stop({paused:true});
+    } else {
+      await setPresence(sock, jid, audio ? 'recording' : 'composing');
+      await sleep(humanDelay({replyText:body, incomingText, isVoice:!!audio}));
+      await setPresence(sock, jid, 'paused');
+    }
+    if (shouldSend && !shouldSend()) return [];
+    let msg;
+    if (audio) {
+      try { msg = await sendReliable(sock, jid, voice.payload); }
+      catch (err) {
+        if (err.code === 'contact_protected' || err.code === 'customer_reply_uncertain' || (shouldSend && !shouldSend())) return [];
+        msg = await sendReliable(sock, jid, {text:body}); // replace a refused note, never accompany it
+      }
+    } else msg = await sendReliable(sock, jid, {text:body});
+    if (timing.enabled && accepted(msg)) { timeline.mark(key, 'sent', {bubbles:1}); timeline.commit(key); }
+    return [msg];
+  } finally { if (indicator) await indicator.stop({paused:true}); }
+}
+
+/** Note the moment the text existed, plus who wrote it. */
+function markProviderDone(key, chat) {
+  try {
+    const rows = providerTrace.lastFor(chat || key, 1);
+    const row = rows[0];
+    const fresh = row && Date.now() - new Date(row.created_at || 0).getTime() < 120_000;
+    timeline.mark(key, 'provider_done', {
+      at: Date.now(),
+      provider: fresh ? row.provider : null,
+      model: fresh ? row.model : null,
+      ms: fresh ? row.ms : undefined,
+    });
+  } catch {
+    timeline.mark(key, 'provider_done', { at: Date.now() });
+  }
 }
 
 /** Plain send with a typing indicator — used for owner notifications. */
 export async function sendTyping(sock, jid, text, { delay = 600 } = {}) {
+  let session = null;
   try {
-    await setPresence(sock, jid, 'composing');
-    await sleep(delay);
-    await setPresence(sock, jid, 'paused');
+    if (replyTiming().enabled) {
+      // Short, fixed pause: these are notifications, not conversations.
+      session = createTypingSession(sock, jid, { timing: replyTiming() });
+      await sleep(delay);
+      await session.stop({ paused: true });
+    } else {
+      await setPresence(sock, jid, 'composing');
+      await sleep(delay);
+      await setPresence(sock, jid, 'paused');
+    }
     return await sendReliable(sock, jid, { text });
   } catch {
-    try {
-      return await sendReliable(sock, jid, { text });
-    } catch {
-      return null;
-    }
+    return null; // sendReliable already made the send/queue decision; do not retry here
+  } finally {
+    if (session) await session.stop({ paused: true });
   }
 }
 
@@ -243,6 +292,6 @@ export function forSpeech(text = '') {
 }
 
 export default {
-  sleep, polish, splitIntoBubbles, humanDelay, sendHuman, sendTyping,
-  markRead, isQuietNow, quietEndsAt, isRepetitive, forSpeech, ownerClock,
+  sleep, polish, splitIntoBubbles, humanDelay, sendHuman, sendTyping, sendReaction,
+  markRead, scheduleRead, isQuietNow, quietEndsAt, isRepetitive, forSpeech, ownerClock, setPresence,
 };

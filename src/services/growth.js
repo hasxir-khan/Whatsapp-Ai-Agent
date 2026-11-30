@@ -1,3 +1,6 @@
+import { outboundDenial } from './respond.js';
+import { sendWithDisclosure } from './firstReplyDisclosure.js';
+import { period } from './reportCalendar.js';
 // src/services/growth.js
 // The shared safety layer for every proactive message this bot ever sends.
 //
@@ -15,12 +18,14 @@
 
 import { config } from '../config/env.js';
 import { partsInTz } from './hours.js';
-import { business } from './profile.js';
+import { business, featureOn } from './profile.js';
 import {
   isOptedOut, optOut, optIn, logGrowthSend, growthCountFor, growthStatsSince,
   optOutList, optOutCount,
 } from '../utils/db.js';
-import { logEvent } from '../utils/db.js';
+import { get, logEvent } from '../utils/db.js';
+
+const playbookOutreach = (agent) => ['followup', 'reactivation', 'review'].includes(agent) && featureOn('playbooks');
 
 // ── opt-out detection ──────────────────────────────────────
 // Word-boundary-free at the end: Urdu and emoji do not have word boundaries,
@@ -59,7 +64,10 @@ export function detectOptIn(text = '') {
 /** The one polite confirmation — no persuasion, no "are you sure?". */
 export function optOutConfirmation(lang = 'en') {
   if (lang === 'ur') return 'ٹھیک ہے — اب آپ کو کوئی یاد دہانی نہیں بھیجوں گا۔ اگر کبھی چاہیں تو «شروع کرو» لکھ دیجیے۔';
-  if (lang === 'roman') return 'Theek hai — ab aap ko koi reminder nahi bhejunga. Kabhi chahiye to "start" likh dein.';
+  // 'roman-ur' is what the detector returns; 'roman' is what older callers pass.
+  if (lang === 'roman' || lang === 'roman-ur') {
+    return 'Theek hai — ab aap ko koi reminder nahi bhejunga. Kabhi chahiye to "start" likh dein.';
+  }
   return "Understood — no more reminders from me. If you ever want them back, just say \"start\".";
 }
 
@@ -131,6 +139,7 @@ export function dailyCapFor(transportKind = config.transport) {
 }
 
 export function dayStartIso(now = new Date()) {
+  if (process.env.TENANT_DASHBOARD === '1') return period(now, business()?.timezone || config.timezone, 1).from;
   const { timeZone } = quietWindow();
   // Local midnight → ISO, without pulling in a date library.
   const p = partsInTz(now, timeZone);
@@ -145,7 +154,11 @@ export function dayStartIso(now = new Date()) {
 export function canSendProactively(number, { now = new Date(), agent = 'growth', transportKind = config.transport, transactional = false } = {}) {
   if (!number) return { ok: false, reason: 'no_number' };
   if (isOptedOut(number)) return { ok: false, reason: 'opted_out' };
+  if (playbookOutreach(agent) && !get("SELECT 1 FROM events WHERE number=? AND type='growth_optin' LIMIT 1", [number])) {
+    return { ok: false, reason: 'no_recorded_opt_in' };
+  }
 
+  if (outboundDenial(`${number}@s.whatsapp.net`, {now})) return {ok:false, reason:'contact_protected'};
   if (inQuietHours(now)) return { ok: false, reason: 'quiet_hours', detail: quietWindowLabel() };
 
   // The 1-per-24h cap exists to stop us pestering leads. A reminder for an
@@ -194,11 +207,12 @@ export async function sendProactively({
 } = {}) {
   if (!number || !text) return { sent: false, reason: 'bad_request' };
 
+  if (outboundDenial(`${number}@s.whatsapp.net`, {now})) return {sent:false, reason:'contact_protected'};
   const transportKind = transport?.kind || config.transport;
 
   // The Cloud API rule is part of the safety layer too: outside the 24-hour
   // window, only an approved template may go out, and this is a plain text.
-  if (!allowQuiet) {
+  if (!allowQuiet || playbookOutreach(agent)) {
     const gate = canSendProactively(number, { now, agent, transportKind, transactional });
     if (!gate.ok) {
       logGrowthSend({ agent, number, reason, result: 'skipped', detail: gate.reason, at: now.toISOString() });
@@ -239,7 +253,7 @@ export async function sendProactively({
 
   const jid = `${number}@s.whatsapp.net`;
   try {
-    await transport.sendMessage(jid, { text });
+    await sendWithDisclosure(transport, jid, { text });
   } catch (err) {
     const held = /24h|window|template/i.test(err.message || '');
     logGrowthSend({

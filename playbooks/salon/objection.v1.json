@@ -1,0 +1,48 @@
+{
+  "id": "salon-objection",
+  "version": 1,
+  "industry": "salon",
+  "topic": "objection",
+  "appliesWhen": {
+    "stages": [
+      "objection",
+      "advisor"
+    ],
+    "intents": [
+      "price",
+      "comparison",
+      "trust",
+      "timing"
+    ]
+  },
+  "requiredFacts": [
+    "item.name",
+    "item.price"
+  ],
+  "steps": [
+    "Acknowledge the concern without judging a competitor.",
+    "Compare the same service length and inclusions, not an unverified claim about another stylist.",
+    "Use the current fixed price; leave exceptions to the owner."
+  ],
+  "wording": {
+    "en": "The listed price for {{item.name}} is {{item.price}}. What would you like clarified?",
+    "roman-ur": "{{item.name}} ki darj qeemat {{item.price}} hai. Kis baat ki wazahat chahiye?",
+    "ur": "{{item.name}} کی درج قیمت {{item.price}} ہے۔ کس بات کی وضاحت چاہیے؟"
+  },
+  "neverSay": [
+    "No fabricated scarcity, testimonials, comparisons or savings.",
+    "No unlisted price, promise or policy exception."
+  ],
+  "author": "Project editorial draft",
+  "reviewer": null,
+  "status": "draft",
+  "approval": null,
+  "changelog": [
+    "v1: Original working draft; awaiting independent industry and language review."
+  ],
+  "guidance": {
+    "en": "Clarify session length and included work rather than promising a result. Check the posted service description.",
+    "roman-ur": "Natije ka wada karne ke bajaye session ka waqt aur shamil kaam samjhayein. Darj service ki tafseel dekhein.",
+    "ur": "نتیجے کا وعدہ کرنے کے بجائے نشست کا وقت اور شامل کام سمجھائیں۔ درج خدمت کی تفصیل دیکھیں۔"
+  }
+}

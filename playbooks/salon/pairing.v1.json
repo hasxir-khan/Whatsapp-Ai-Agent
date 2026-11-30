@@ -1,0 +1,45 @@
+{
+  "id": "salon-pairing",
+  "version": 1,
+  "industry": "salon",
+  "topic": "pairing",
+  "appliesWhen": {
+    "stages": [
+      "advisor"
+    ],
+    "intents": [
+      "bundle",
+      "upsell",
+      "promote"
+    ]
+  },
+  "requiredFacts": [
+    "item.name"
+  ],
+  "steps": [
+    "Pair only complementary catalog items; add their listed prices and costs.",
+    "Ask if a compatible add-on is wanted; check staff availability before quoting the appointment length.",
+    "Ask if a second item is useful before suggesting it. Keep each item available on its own."
+  ],
+  "wording": {
+    "en": "Would you like to see what goes with {{item.name}}, or just this item?",
+    "roman-ur": "{{item.name}} ke saath koi aur cheez dekhna chahein ge ya sirf yehi?",
+    "ur": "کیا آپ {{item.name}} کے ساتھ کوئی اور چیز دیکھنا چاہیں گے یا صرف یہی؟"
+  },
+  "neverSay": [
+    "No fabricated scarcity, testimonials, comparisons or savings.",
+    "No unlisted price, promise or policy exception."
+  ],
+  "author": "Project editorial draft",
+  "reviewer": null,
+  "status": "draft",
+  "approval": null,
+  "changelog": [
+    "v1: Original working draft; awaiting independent industry and language review."
+  ],
+  "guidance": {
+    "en": "Pair listed services only if one appointment has enough chair and staff time. Keep the add-on optional.",
+    "roman-ur": "Darj services tab milayein jab chair aur staff ka waqt kaafi ho. Izafi service ikhtiyari rakhein.",
+    "ur": "درج خدمات تب ملائیں جب کرسی اور عملے کا وقت کافی ہو۔ اضافی خدمت اختیاری رکھیں۔"
+  }
+}

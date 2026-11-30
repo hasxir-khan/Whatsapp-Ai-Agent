@@ -8,9 +8,10 @@
 //
 // No network except when the owner explicitly passes a URL.
 
-import fs from 'node:fs';
 import path from 'node:path';
-import { extractText } from './documents.js';
+import { config } from '../config/env.js';
+import { ownerDocumentBudget } from '../config/documentBudget.js';
+import { extractText, isPdf, pdfPages } from './documents.js';
 import {
   replaceKnowledgeSource,
   knowledgeSources,
@@ -18,6 +19,8 @@ import {
   searchKnowledge,
   deleteKnowledgeSource,
 } from '../utils/db.js';
+
+import { readDocumentFile, readDocumentStream, checkBytes, checkTextPages } from './documentLimits.js';
 
 const CHUNK_SIZE = 900;
 const CHUNK_OVERLAP = 120;
@@ -62,7 +65,7 @@ export function chunkText(text, { size = CHUNK_SIZE, overlap = CHUNK_OVERLAP } =
   }
   if (current.trim()) chunks.push(current.trim());
 
-  return chunks.filter((c) => c.length > 20);
+  return chunks.filter(Boolean); // a final SKU or one-line policy still matters
 }
 
 const ENTITIES = {
@@ -93,66 +96,84 @@ export function htmlToText(html) {
     .trim();
 }
 
-async function fetchWithTimeout(url, ms = 15000) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), ms);
-  try {
-    return await fetch(url, {
-      signal: controller.signal,
-      headers: { 'User-Agent': 'WhatsApp-AI-Agent/9 (+business knowledge import)' },
-    });
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 export function isUrl(value) {
   return /^https?:\/\//i.test(String(value || '').trim());
 }
 
+const ownerBudget = () => ownerDocumentBudget(config.owner.profile.business?.knowledgeImport);
+const rules = { chunkSize: CHUNK_SIZE, overlap: CHUNK_OVERLAP };
+
 /** Ingest raw text under a named source. */
 export function ingestText(text, { source = 'text:untitled', title = null } = {}) {
-  const chunks = chunkText(text);
-  if (!chunks.length) throw new Error('That document had no readable text.');
-  const count = replaceKnowledgeSource(source, chunks, { title, rules: { chunkSize: CHUNK_SIZE, overlap: CHUNK_OVERLAP } });
-  return { source, title, chunks: count, chars: String(text).length };
+  const clean = checkTextPages(String(text), ownerBudget());
+  return storeSource(source, title, chunkText(clean), clean.length);
 }
 
-/** Ingest a local file: .txt/.md/.json/.csv/.pdf/.docx (whatever documents.js can read). */
-export async function ingestFile(filePath, { title = null } = {}) {
-  const abs = path.resolve(filePath);
-  if (!fs.existsSync(abs)) throw new Error(`File not found: ${filePath}`);
-  const stat = fs.statSync(abs);
-  if (stat.isDirectory()) throw new Error(`${filePath} is a folder — point me at a file`);
-  if (stat.size > 25 * 1024 * 1024) throw new Error('That file is bigger than 25 MB. Split it, or paste the important part.');
-  const buffer = fs.readFileSync(abs);
-  const name = path.basename(abs);
-  const text = await extractText(buffer, { fileName: name, mimetype: '' });
-  if (!text || !String(text).trim()) {
-    throw new Error(`Could not read any text from ${name}. If it is a scan, export it as text or PDF first.`);
+function storeSource(source, title, chunks, chars) {
+  if (!chunks.length) throw Error('That document had no readable text.');
+  return { source, title, chunks: replaceKnowledgeSource(source, chunks, { title, rules }), chars };
+}
+
+async function ingestDocument(buffer, { source, title, fileName, mimetype, budget }) {
+  if (isPdf(buffer, mimetype, fileName)) {
+    // Finish validating ALL pages before replacing a previous good import.
+    // Keep final index chunks, not a second joined document or parser per page.
+    const chunks = [];
+    let chars = 0;
+    for await (const text of pdfPages(buffer, budget)) {
+      chars += text.length;
+      for (const chunk of chunkText(text)) chunks.push(chunk);
+    }
+    return storeSource(source, title, chunks, chars);
   }
-  const source = `file:${name}`;
-  return ingestText(text, { source, title: title || name });
+  const text =
+    mimetype.includes('html') && buffer.subarray(0, 2).toString() !== 'PK'
+      ? checkTextPages(htmlToText(buffer.toString('utf8')), budget)
+      : await extractText(buffer, { mimetype, fileName }, budget);
+  if (!text?.trim()) throw Error('No readable text. For scans, export a text PDF first.');
+  return storeSource(source, title, chunkText(text), text.length);
+}
+
+/** A deliberate import. Customer chat and simulator paths never call this. */
+export async function ingestFile(filePath, { title = null, budget = ownerBudget() } = {}) {
+  const abs = path.resolve(filePath),
+    name = path.basename(abs);
+  const buffer = await readDocumentFile(abs, budget);
+  return ingestDocument(buffer, {
+    source: `file:${name}`,
+    title: title || name,
+    fileName: name,
+    mimetype: '',
+    budget,
+  });
 }
 
 /** Ingest a web page (menu, services page, policy page). */
 export async function ingestUrl(url, { title = null } = {}) {
   const clean = String(url || '').trim();
   if (!isUrl(clean)) throw new Error('That does not look like a URL (needs http:// or https://).');
-  const res = await fetchWithTimeout(clean);
+  const res = await fetch(clean, {
+    signal: AbortSignal.timeout(15000),
+    headers: { 'User-Agent': 'WhatsApp-AI-Agent/9 (+business knowledge import)' },
+  });
   if (!res.ok) throw new Error(`Could not fetch ${clean} (HTTP ${res.status}).`);
-  const type = res.headers.get('content-type') || '';
-  const body = await res.arrayBuffer();
-  let text;
-  if (type.includes('pdf')) {
-    text = await extractText(Buffer.from(body), { fileName: 'page.pdf', mimetype: 'application/pdf' });
-  } else {
-    const html = Buffer.from(body).toString('utf8');
-    text = htmlToText(html);
+  const type = res.headers.get('content-type') || 'text/plain';
+  const budget = ownerBudget();
+  try {
+    checkBytes(Number(res.headers.get('content-length')), budget);
+  } catch (err) {
+    await res.body?.cancel();
+    throw err;
   }
-  if (!text || !text.trim()) throw new Error('That page had no readable text (it may need JavaScript).');
-  const source = `url:${clean}`;
-  return ingestText(text, { source, title: title || new URL(clean).hostname });
+  const body = await readDocumentStream(res.body, budget.bytes);
+  const file = new URL(clean);
+  return ingestDocument(body, {
+    source: `url:${clean}`,
+    title: title || file.hostname,
+    fileName: file.pathname,
+    mimetype: type,
+    budget,
+  });
 }
 
 /** One entry point: URL or file, decided by the string. */
@@ -177,4 +198,16 @@ export function preview(query, limit = 3) {
   return searchKnowledge(query, limit);
 }
 
-export default { ingest, ingestText, ingestFile, ingestUrl, chunkText, htmlToText, listSources, stats, remove, preview, isUrl };
+export default {
+  ingest,
+  ingestText,
+  ingestFile,
+  ingestUrl,
+  chunkText,
+  htmlToText,
+  listSources,
+  stats,
+  remove,
+  preview,
+  isUrl,
+};

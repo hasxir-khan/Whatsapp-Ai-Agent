@@ -1,3 +1,4 @@
+import { readConfigJson } from '../config/json.js';
 // src/services/calendar.js
 // Optional Google Calendar sync for bookings.
 //
@@ -11,7 +12,6 @@
 // SQLite (and the existing Sheets sync). A missing credential must never block
 // a booking, and a failing Google must never lose one either.
 
-import fs from 'node:fs';
 import crypto from 'node:crypto';
 import { config } from '../config/env.js';
 import { logEvent } from '../utils/db.js';
@@ -68,7 +68,7 @@ async function accessToken() {
   let body;
 
   if (c.serviceAccountFile) {
-    const credentials = JSON.parse(fs.readFileSync(c.serviceAccountFile, 'utf8'));
+    const credentials = readConfigJson(c.serviceAccountFile);
     body = new URLSearchParams({
       grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
       assertion: serviceAccountAssertion(credentials),

@@ -1,0 +1,48 @@
+{
+  "id": "restaurant-objection",
+  "version": 1,
+  "industry": "restaurant",
+  "topic": "objection",
+  "appliesWhen": {
+    "stages": [
+      "objection",
+      "advisor"
+    ],
+    "intents": [
+      "price",
+      "comparison",
+      "trust",
+      "timing"
+    ]
+  },
+  "requiredFacts": [
+    "item.name",
+    "item.price"
+  ],
+  "steps": [
+    "Acknowledge the concern without judging a competitor.",
+    "Compare the same portion and included sides, not the tray price against a single serving.",
+    "Use the current fixed price; leave exceptions to the owner."
+  ],
+  "wording": {
+    "en": "The listed price for {{item.name}} is {{item.price}}. What would you like clarified?",
+    "roman-ur": "{{item.name}} ki darj qeemat {{item.price}} hai. Kis baat ki wazahat chahiye?",
+    "ur": "{{item.name}} کی درج قیمت {{item.price}} ہے۔ کس بات کی وضاحت چاہیے؟"
+  },
+  "neverSay": [
+    "No fabricated scarcity, testimonials, comparisons or savings.",
+    "No unlisted price, promise or policy exception."
+  ],
+  "author": "Project editorial draft",
+  "reviewer": null,
+  "status": "draft",
+  "approval": null,
+  "changelog": [
+    "v1: Original working draft; awaiting independent industry and language review."
+  ],
+  "guidance": {
+    "en": "Compare portions and included sides before comparing tray prices; do not guess another kitchen’s recipe.",
+    "roman-ur": "Tray ki qeemat milane se pehle portion aur shamil sides dekhein. Doosre kitchen ki recipe ka andaza na lagayein.",
+    "ur": "ٹرے کی قیمت ملانے سے پہلے مقدار اور ساتھ شامل چیزیں دیکھیں۔ دوسرے باورچی خانے کی ترکیب فرض نہ کریں۔"
+  }
+}

@@ -1,0 +1,44 @@
+{
+  "id": "restaurant-feedback",
+  "version": 1,
+  "industry": "restaurant",
+  "topic": "feedback",
+  "appliesWhen": {
+    "stages": [
+      "completed",
+      "advisor"
+    ],
+    "intents": [
+      "order",
+      "booking",
+      "review"
+    ]
+  },
+  "requiredFacts": [],
+  "steps": [
+    "Ask for honest feedback after fulfilment, regardless of sentiment.",
+    "Invite comments on food and collection without steering low ratings away from the public review route.",
+    "Record the response; do not write a review for the customer or tie a reward to praise."
+  ],
+  "wording": {
+    "en": "How did it go? An honest rating would help us understand your experience.",
+    "roman-ur": "Tajurba kaisa raha? Aap ki sachchi rating se hamein samajhne mein madad milegi.",
+    "ur": "تجربہ کیسا رہا؟ آپ کی دی ہوئی درجہ بندی سے ہمیں سمجھنے میں مدد ملے گی۔"
+  },
+  "neverSay": [
+    "No fabricated scarcity, testimonials, comparisons or savings.",
+    "No unlisted price, promise or policy exception."
+  ],
+  "author": "Project editorial draft",
+  "reviewer": null,
+  "status": "draft",
+  "approval": null,
+  "changelog": [
+    "v1: Original working draft; awaiting independent industry and language review."
+  ],
+  "guidance": {
+    "en": "Ask about the food and handover separately after collection. Invite the same honest feedback after a complaint.",
+    "roman-ur": "Pickup ke baad khane aur hawalgi ka alag poochhein. Shikayat ke baad bhi sachchi raye ki wohi dawat dein.",
+    "ur": "کھانا لینے کے بعد ذائقے اور حوالگی کا الگ پوچھیں۔ شکایت کے بعد بھی سچی رائے کی وہی دعوت دیں۔"
+  }
+}

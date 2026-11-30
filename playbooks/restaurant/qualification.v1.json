@@ -1,0 +1,43 @@
+{
+  "id": "restaurant-qualification",
+  "version": 1,
+  "industry": "restaurant",
+  "topic": "qualification",
+  "appliesWhen": {
+    "stages": [
+      "lead",
+      "advisor"
+    ],
+    "intents": [
+      "qualify",
+      "funnel"
+    ]
+  },
+  "requiredFacts": [],
+  "steps": [
+    "Ask about portion size and pickup time; note only what the buyer volunteers.",
+    "Ask for headcount and collection versus delivery; do not infer allergies or promise an allergy-safe kitchen.",
+    "Distinguish a request for details from a request to order."
+  ],
+  "wording": {
+    "en": "What portion size and pickup time would work for you?",
+    "roman-ur": "Aap ke liye kaun sa portion aur pickup ka waqt munasib hai?",
+    "ur": "آپ کے لیے کون سا مقدار اور پک اپ کا وقت مناسب ہے؟"
+  },
+  "neverSay": [
+    "No fabricated scarcity, testimonials, comparisons or savings.",
+    "No unlisted price, promise or policy exception."
+  ],
+  "author": "Project editorial draft",
+  "reviewer": null,
+  "status": "draft",
+  "approval": null,
+  "changelog": [
+    "v1: Original working draft; awaiting independent industry and language review."
+  ],
+  "guidance": {
+    "en": "Ask how many people will share the order and when they can collect it. Confirm a kitchen slot before quoting.",
+    "roman-ur": "Poochhein kitne log khana khayenge aur pickup kab hoga. Quote se pehle kitchen ka waqt tasdeeq karein.",
+    "ur": "پوچھیں کھانا کتنے لوگوں کے لیے ہے اور کب لیا جائے گا۔ قیمت بتانے سے پہلے باورچی خانے سے وقت کی تصدیق کریں۔"
+  }
+}
