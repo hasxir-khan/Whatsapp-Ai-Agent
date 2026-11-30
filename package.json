@@ -64,7 +64,7 @@
   ],
   "license": "MIT",
   "dependencies": {
-    "@hapi/boom": "^9.1.4",
+    "@hapi/boom": "^10.0.1",
     "@xmldom/xmldom": "0.8.15",
     "ajv": "8.20.0",
     "arabic-persian-reshaper": "^1.0.1",
