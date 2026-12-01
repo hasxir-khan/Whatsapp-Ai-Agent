@@ -1,3 +1,4 @@
+import { posixModes } from './posix.js';
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -264,7 +265,7 @@ test('rollback/undo refuse outside edits, duplicate locks, overlapping paths and
   F.rollback(x.l);
   assert.ok(!exists(path.join(x.l.config, 'owner.json')));
 });
-test('BYOK uses the matching master + provider AAD, revoke does not resurrect aliases, doctor is read-only, exports omit secrets', async () => {
+test('BYOK uses the matching master + provider AAD, revoke does not resurrect aliases, doctor is read-only, exports omit secrets', async (ctx) => {
   const { l, env } = install({
     GROQ_API_KEY: 'gsk_' + randomUUID(),
     GOOGLE_API_KEY: randomUUID(),
@@ -285,8 +286,9 @@ test('BYOK uses the matching master + provider AAD, revoke does not resurrect al
   assert.match(records.groq, /^v1\./);
   assert.ok(!text(file).includes(key));
   assert.ok(!exists(l.envFile));
-  if (process.platform !== 'win32')
+  await posixModes(ctx, () => {
     for (const p of [file, master]) assert.equal(fs.statSync(p).mode & 0o777, 0o600);
+  });
   v = localVault(l, env);
   let out = workerEnv(l, env, v);
   assert.ok(out.GROQ_API_KEY === key && out.GROQ_API_KEY_2 === '');
@@ -608,6 +610,10 @@ test('Windows drive, absolute dotenv override, backslash and space resolve witho
   assert.equal(x.envFile, 'D:\\Secrets folder\\business.env');
   assert.equal(x.sessions, 'C:\\Work space\\Clinic\\links\\phone');
   assert.equal(x.slug, 'original');
+  const share = String.raw`\\fixture-host\private share\Shop`;
+  const unc = F.resolvedLayout(share, { DATA_DIR: 'tenant data', ENV_FILE: String.raw`D:\Local settings\shop.env` }, win);
+  assert.equal(unc.data, win.join(share, 'tenant data'));
+  assert.equal(unc.envFile, String.raw`D:\Local settings\shop.env`);
 });
 test('explicit remote mode requires token AND password, refuses ticket exchange, sets secure cookie and rejects noncanonical host', async () => {
   const x = install(),

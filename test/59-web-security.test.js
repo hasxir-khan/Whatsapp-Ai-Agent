@@ -6,6 +6,7 @@
 // NOT REPRODUCED (it was not, and the assertion pins the reason so nobody
 // "fixes" it later).
 
+import { posixModes } from './posix.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
@@ -191,18 +192,18 @@ test('(c) an https proxy gets a Secure cookie', () => {
 });
 
 // ── (e) file permissions ──────────────────────────────────────────────────
-test('(e) tenant secrets and backups are 0600 in 0700 folders', () => {
+test('(e) tenant secrets and backups are 0600 in 0700 folders', async (ctx) => {
   const { ensurePrivateDir, writePrivateFile } = validation;
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-perm-'));
   const file = path.join(dir, 'config', 'owner.json');
   writePrivateFile(file, '{"owner":{}}');
   ensurePrivateDir(path.join(dir, 'sessions'));
 
-  if (process.platform !== 'win32') {
+  await posixModes(ctx, () => {
     assert.equal(fs.statSync(file).mode & 0o777, 0o600, 'file is 0600');
     assert.equal(fs.statSync(path.dirname(file)).mode & 0o777, 0o700, 'folder is 0700');
     assert.equal(fs.statSync(path.join(dir, 'sessions')).mode & 0o777, 0o700);
-  }
+  });
   fs.rmSync(dir, { recursive: true, force: true });
 });
 

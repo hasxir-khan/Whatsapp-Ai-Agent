@@ -1,3 +1,4 @@
+import { noUnixSignal } from './posix.js';
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -254,7 +255,28 @@ test('local worker rechecks under its own lock and never repairs a corrupt DB du
   assert.equal(read(x.file), canary);
   assert.deepEqual(fs.readdirSync(x.l.data).sort(), ['assistant.db', 'assistant.db.prev']);
 });
-test('exit, signal, private bounded log tail, rotation and explicit exhaustion survive retry state changes', async () => {
+test('real initDB failure reaches the terminal, private worker log and signed-in UI status without retry', async () => {
+  const x = install(), worker = path.join(x.root, 'faulty-volume.mjs');
+  const preload = new URL('./fixtures/windows-storage.cjs', import.meta.url).href;
+  const entry = new URL('../platform/local/worker.js', import.meta.url).href;
+  fs.writeFileSync(worker, `process.env.FIXTURE_FILE_ERROR='1';await import(${JSON.stringify(preload)});await import(${JSON.stringify(entry)});`);
+  const app = await controller(x, { worker, delay:10 });
+  try {
+    await app.login();
+    await app.supervisor.serial(() => app.supervisor.start());
+    await until(() => !app.supervisor.child && !app.supervisor.desired);
+    const { data, code } = await app.call('status');
+    assert.equal(code,200); assert.equal(data.retries,0); assert.equal(data.state,'stopped');
+    const log = read(path.join(x.l.home, 'worker.log')).trim().split('\n');
+    assert.equal(log.length,1);
+    const reason = JSON.parse(log[0]).cause;
+    assert.match(reason,/checkpoint failed: fsync file \(ENOSPC\).*Free space/);
+    assert.equal(data.lastExit.cause,reason); assert.ok(app.lines.some(line => line.includes(reason)));
+    for (const text of [log[0], JSON.stringify(data.lastExit), app.lines.join(' ')])
+      assert.ok(!text.includes('private-fixture-canary'));
+  } finally { await app.close(); }
+});
+test('exit, signal, private bounded log tail, rotation and explicit exhaustion survive retry state changes', async t => {
   const x = install();
   fs.writeFileSync(path.join(x.root, 'private-canary'), canary);
   const app = await controller(x, {
@@ -289,12 +311,12 @@ test('exit, signal, private bounded log tail, rotation and explicit exhaustion s
     assert.ok(app.lines.some((s) => s.includes('Retries exhausted')));
     recordExit(x.l.home, records[0], 32);
     assert.ok(fs.existsSync(file + '.1'));
-    if (process.platform !== 'win32') {
+    await t.test('POSIX signal is reported', { skip: noUnixSignal }, async () => {
       fs.writeFileSync(path.join(x.root, 'signal-worker'), '');
       await app.supervisor.serial(() => app.supervisor.start());
       await until(() => !app.supervisor.desired);
       assert.equal(app.supervisor.snapshot().lastExit.signal, 'SIGTERM');
-    }
+    });
   } finally {
     await app.close();
   }
@@ -402,7 +424,17 @@ test('simulated Windows file API: private file flush + write-through rename, fai
   // handles. The real native call / filesystem / ACL still need a laptop.
   fs.writeFileSync(
     hook,
-    `Object.defineProperty(process,'platform',{value:'win32'});const fs=require('node:fs'),Module=require('node:module'),cp=require('node:child_process'),load=Module._load,open=fs.openSync,flush=fs.fsyncSync;let flushed=false;fs.openSync=(p,...a)=>{if(fs.statSync(p,{throwIfNoEntry:false})?.isDirectory())throw Object.assign(Error('no directory handle'),{code:'EPERM'});return open(p,...a)};fs.fsyncSync=fd=>{flush(fd);flushed=true};Module._load=function(name,...a){if(name==='koffi')return {load:dll=>({func:sig=>(from,to,flags)=>{if(!flushed||flags!==9||!sig.includes('MoveFileExW')||dll!=='kernel32.dll')throw Error('invalid publish');if(process.env.REJECT_MOVE)return 0;fs.renameSync(from,to);return 1}})};return load.call(this,name,...a)};cp.spawnSync=(exe,args,o)=>({status:exe==='powershell.exe'&&o.env.WA_CHECK_PATH&&args.at(-1).includes('GetAccessRules')&&!process.env.REJECT_ACL?0:1});require('node:module').syncBuiltinESMExports();`
+    `Object.defineProperty(process,'platform',{value:'win32'});
+    const fs=require('node:fs'), Module=require('node:module'), cp=require('node:child_process');
+    const load=Module._load, open=fs.openSync, flush=fs.fsyncSync; let flushed=false;
+    fs.openSync=(p,...a)=>{if(fs.statSync(p,{throwIfNoEntry:false})?.isDirectory())throw Object.assign(Error('no directory handle'),{code:'EPERM'});return open(p,...a)};
+    fs.fsyncSync=fd=>{flush(fd);flushed=true};
+    Module._load=function(name,...a){if(name!=='koffi')return load.call(this,name,...a);return {load:dll=>({func:sig=>{
+      if(sig.includes('GetLastError'))return ()=>32;
+      return (from,to,flags)=>{if(!flushed||flags!==9||!sig.includes('MoveFileExW')||dll!=='kernel32.dll')throw Error('invalid publish');if(process.env.REJECT_MOVE)return 0;fs.renameSync(from,to);return 1}
+    }})}};
+    cp.spawnSync=(exe,args,o)=>({status:exe==='powershell.exe'&&o.env.WA_CHECK_PATH&&args.at(-1).includes('GetAccessRules')&&!process.env.REJECT_ACL?0:1});
+    Module.syncBuiltinESMExports();`
   );
   const io = new URL('../src/utils/dbFiles.js', import.meta.url).href,
     win = new URL('../src/utils/windowsDbFiles.js', import.meta.url).href;
@@ -416,8 +448,11 @@ test('simulated Windows file API: private file flush + write-through rename, fai
   assert.equal(run({}).status, 0);
   assert.equal(read(path.join(x.root, 'file')), 'committed');
   assert.equal(run({ REJECT_ACL: '1' }).status, 2);
+  assert.equal(run({ LOCAL_CONTROL_WORKER: '' }).status, 0);
+  assert.equal(run({ LOCAL_CONTROL_WORKER: '', REJECT_ACL:'1' }).status, 2);
   fs.writeFileSync(path.join(x.root, 'file'), 'original');
-  assert.notEqual(run({ REJECT_MOVE: '1' }).status, 0);
+  const locked = run({ REJECT_MOVE: '1' });
+  assert.notEqual(locked.status, 0); assert.match(locked.stderr,/EBUSY/);
   assert.equal(read(path.join(x.root, 'file')), 'original');
 });
 test('Cloud phone ID is not a phone number: only matching stored webhook evidence identifies the owner', async () => {

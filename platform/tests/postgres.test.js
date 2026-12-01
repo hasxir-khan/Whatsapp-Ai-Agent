@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { posixModes } from '../../test/posix.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -13,11 +14,11 @@ const live = process.env.PLATFORM_TEST_ADMIN_URL
   ? false
   : 'No isolated PostgreSQL configured (set PLATFORM_TEST_ADMIN_URL)';
 const integration = (name, fn) =>
-  test(name, { skip: live }, async () => {
+  test(name, { skip: live }, async ctx => {
     const root = isolate(),
       f = await disposable();
     try {
-      await fn(f, root);
+      await fn(f, root, ctx);
     } finally {
       await (await import('../db.js')).closePlatformDb();
       await f.close();
@@ -183,7 +184,7 @@ integration(
 );
 integration(
   'verified dry-run and transactional import, ID high-water, exact retry, mismatch, no raw texts/numbers, encrypted restore and no-write rollback',
-  async (f, root) => {
+  async (f, root, ctx) => {
     process.env.PLATFORM_DB = 'sqlite';
     const s = await import('../db.js');
     await s.initPlatformDb();
@@ -289,7 +290,7 @@ integration(
     process.env.PLATFORM_BACKUP_KEY = randomBytes(32).toString('hex');
     const output = path.join(root, 'safe.dump.gcm');
     assert.equal(cli('backup', ['--output', output, '--encrypt']).tables, 48);
-    assert.equal(fs.statSync(output).mode & 0o777, 0o600);
+    await posixModes(ctx, () => assert.equal(fs.statSync(output).mode & 0o777, 0o600));
     assert.ok(!fs.readFileSync(output).includes(marker));
     const scratch = 'platform_restore_' + randomBytes(8).toString('hex');
     await f.root.query(`CREATE DATABASE ${scratch} OWNER platform_migrator`);

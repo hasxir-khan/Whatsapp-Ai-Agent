@@ -1,3 +1,4 @@
+import { posixModes } from './posix.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -169,7 +170,7 @@ test('numbering per year by document kind; unpaid and rejected do not add revenu
   assert.equal(rec.receipt, 'RCT-2035-000001');
   assert.equal(operations('all', year + 3000).revenue.find((r) => r.month === '2035-01').confirmed, i.total);
 });
-test('checks reuse bot rules for amount, receiver, date, currency and duplicate text/file/reference; bounded masked private evidence', () => {
+test('checks reuse bot rules for amount, receiver, date, currency and duplicate text/file/reference; bounded masked private evidence', async (ctx) => {
   const t = fresh({ now: at }),
     v = offer(),
     i = buy(t, v, 1, at),
@@ -180,7 +181,9 @@ test('checks reuse bot rules for amount, receiver, date, currency and duplicate 
   assert.equal(f.kind, 'pdf');
   assert.equal(f.risk, 'consistent');
   const file = path.join(process.env.PLATFORM_DIR, 'billing-proofs', f.id + '.json');
-  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  await posixModes(ctx, () => {
+    assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  });
   assert.ok(!fs.readFileSync(file, 'utf8').includes('NEVER_PERSIST'));
   const other = fresh({ now: at }),
     j = buy(other, v, 1, at),

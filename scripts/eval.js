@@ -84,12 +84,12 @@ if (has('--live')) {
 // Importing this module is what creates the sandbox and sets the env vars, so it
 // has to happen after the checks above.
 const { evalDir } = await import('../src/eval/evalEnv.js');
-const { runAll } = await import('../src/eval/index.js');
+const { runAll, GOLDEN_DIR } = await import('../src/eval/index.js');
 const report = await import('../src/eval/report.js');
 
 if (has('--list')) {
   const { loadScenarios } = await import('../src/eval/scenarioSchema.js');
-  const loaded = loadScenarios(new URL('../test/golden/', import.meta.url).pathname);
+  const loaded = loadScenarios(GOLDEN_DIR);
   if (!loaded.ok) {
     console.error(loaded.errors.join('\n'));
     process.exit(1);

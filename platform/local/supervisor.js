@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import { databaseReason } from '../../src/utils/dbErrors.js';
 import { windowsJob } from './windows-job.js';
 import { sessionBusy, need, LocalError, regularPath, atomic, encoded, json } from './files.js';
 import { acquireSessionLock, releaseSessionLock } from '../../src/services/instanceLock.js';
@@ -119,7 +120,7 @@ export class Supervisor {
     this.child = child;
     const stdout = captureTail(child.stdout),
       stderr = captureTail(child.stderr);
-    let failure;
+    let failure, databaseFailure;
     // Close containment on EXIT (a helper could hold a pipe open); record on
     // CLOSE, after both output streams have delivered their final lines.
     const releaseJob = () => {
@@ -135,7 +136,7 @@ export class Supervisor {
         this.alerts = [];
         fs.rmSync(path.join(this.l.home, 'runtime', 'worker.json'), { force: true });
         const cause =
-          causeText(failure) ||
+          databaseFailure || causeText(failure) ||
           (!this.desired
             ? 'Stop requested.'
             : [...stdout, ...stderr].findLast((line) => line !== '[private output omitted]') ||
@@ -150,7 +151,7 @@ export class Supervisor {
         }
         this.reason = detail;
         const retryable =
-          this.desired && code !== 0 && !['DB_RECOVERY_REQUIRED', 'OWNER_CONFIRM_REQUIRED'].includes(failure);
+          this.desired && !databaseFailure && code !== 0 && !['DB_RECOVERY_REQUIRED', 'OWNER_CONFIRM_REQUIRED'].includes(failure);
         let busy = true;
         try {
           busy = sessionBusy(this.l);
@@ -200,6 +201,7 @@ export class Supervisor {
           return;
         }
         if (m?.type === 'failed') {
+          databaseFailure = databaseReason(m); // never log arbitrary exception text, paths or IPC values
           failure = causeText(m.code) ? m.code : 'boot';
           return;
         }

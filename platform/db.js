@@ -211,7 +211,7 @@ function save(force = false, durable = false) {
     db.run('PRAGMA secure_delete=ON');
     fs.writeFileSync(file + '.tmp', bytes, { mode: 0o600 });
     if (durable) {
-      const fd = fs.openSync(file + '.tmp', 'r');
+      const fd = fs.openSync(file + '.tmp', 'r+');
       try {
         fs.fsyncSync(fd);
       } finally {

@@ -8,7 +8,7 @@ This applies to one worker’s `DATA_DIR/assistant.db`, not the platform databas
 
 ## What the classic worker does
 
-- Ordinary SQL updates are grouped on the existing 15-second timer. A conversation-history insert, deleted-message cache insert, pending reply, outbox enqueue/status change and retry-store acknowledgement cross a **synchronous durability boundary**. Existing explicit checkpoints remain. A checkpoint exports the whole sql.js image; a private, exclusive temp file is written in the destination directory, file-synced, renamed and the directory synced. The previous committed bytes are published as `assistant.db.prev` without moving the live name out of the way. A failed checkpoint does not report success; it stays dirty for retry. Normal exit, `SIGINT` and `SIGTERM` flush dirty state. This protects completed DB writes, not a message still in the network or handler, or exactly-once delivery by WhatsApp.
+- Ordinary SQL updates are grouped on the existing 15-second timer. A conversation-history insert, deleted-message cache insert, pending reply, outbox enqueue/status change and retry-store acknowledgement cross a **synchronous durability boundary**. Existing explicit checkpoints remain. A checkpoint exports the whole sql.js image; a private, exclusive temp file is written in the destination directory, file-synced, atomically renamed and, where supported, the parent directory synced (see [Windows compatibility](#windows-compatibility)). The previous committed bytes are published as `assistant.db.prev` without moving the live name out of the way. A failed checkpoint does not report success; it stays dirty for retry. Normal exit and delivered `SIGINT`/`SIGTERM` events flush dirty state; force-killing a process does not run these handlers. This protects completed DB writes, not a message still in the network or handler, or exactly-once delivery by WhatsApp.
 - On start, check the SQLite header/page length, `PRAGMA integrity_check` and required bot tables. A valid live image wins. A damaged/empty live image is renamed to `assistant.db.quarantine-<id>` in the private data directory. Try the verified previous image, then verified snapshots newest first (local and configured mirror). A bad candidate is not installed; expired, wrong-tenant and pre-erasure snapshots are not eligible. If nothing qualifies, **refuse to start**. A genuinely new installation with no prior state is the only automatic empty start.
 - A small `assistant.db.safety.json` records timestamps, byte counts, verification, privacy generation and recovery notification state, not conversations. The startup warning identifies the recovery **source**, not records. A single integrity/quarantine incident is sent to the owner when reachable, and to the existing alert webhook if configured; successful channels are remembered independently. When no database can open, the webhook and operator logs still work without a transport. With neither channel available, an owner message cannot be delivered: monitor failed starts out of band. As with any remote notification, a crash between remote acceptance and the local receipt can cause a repeat.
 - The writer checks for a due snapshot on boot and hourly, taking one per UTC date; missed/failed jobs retry. It flushes pending DB writes, reads an immutable committed image, applies the retention/forget policy to a **separate** SQLite connection, compacts it, syncs the candidate and reopens the bytes on disk for checksum, tenant binding and full integrity verification **before publication**. A concurrent write is wholly before or after the capture. A concurrent erasure invalidates an in-flight capture. A failed mirror does not erase a successful local result or generate an extra local snapshot on every retry.
@@ -26,7 +26,65 @@ This applies to one worker’s `DATA_DIR/assistant.db`, not the platform databas
 
 `.health`, plain `.status`, and `npm run doctor -- memory` show DB size, change in on-disk bytes since the UTC day’s starting sample, free bytes/percentage and thresholds, age/eligibility of the last good snapshot, last backup attempt (including mirror failure), last integrity check, quarantine and last scratch drill. “Not tested yet” is not success. Doctor opens a verified **read-only copy**: it does not create a DB, run migrations, repair, or install an exit writer. An explicitly configured `BACKUP_DIR` continues to monitor *manual bundles* separately; a fresh ZIP/gzip is never proof of SQLite health.
 
-The service account needs write/fsync/rename permission on these filesystems. The worker uses `0700` for its directories and `0600` for DB images, private temp files, status records, snapshots, quarantine and generated owner exports. Use dedicated paths: do not point a private root at a shared mount root or home directory. Keep your own snapshots and scratch space encrypted and accessible only to the recovery operator. Allow space for **live + previous + temporary images**, retained snapshots and the restore drill. sql.js needs memory for its live DB, exports, verification and compaction copies.
+The service account needs write/fsync/rename permission on these filesystems. On POSIX the worker uses `0700` for its directories and `0600` for DB images, private temp files, status records, snapshots, quarantine and generated owner exports. Use dedicated paths: do not point a private root at a shared mount root or home directory. Keep your own snapshots and scratch space encrypted and accessible only to the recovery operator. Allow space for **live + previous + temporary images**, retained snapshots and the restore drill. sql.js needs memory for its live DB, exports, verification and compaction copies.
+
+## Windows compatibility
+
+**What a successful checkpoint means.** The complete regular temp file was flushed and its name atomically replaced in the same directory. A file flush or replacement error is fatal on **every** platform; there is no copy/delete fallback. An unsuccessful pre-rename write does not truncate the last committed live image. Once a rename has happened, a later directory-sync error can report failure even though the new name is already visible.
+
+| Filesystem / worker | Publication of the directory entry |
+|---|---|
+| POSIX, directory fsync supported | Flush newly created directory entries and fsync the parent after rename. |
+| Non-Windows filesystem rejecting directory open/fsync with `EPERM`, `EISDIR`, `EINVAL` or `ENOTSUP` | Only that directory operation is optional. Other failures, including `EIO`, `ENOSPC`, `EACCES` and close errors, still propagate. |
+| Windows classic worker, demo, simulator | Never open a directory for fsync. File fsync and the same-directory rename remain mandatory. Do not assume the newest name survives a power cut. |
+| Windows guided Local Control worker / recovery | Also skips directory fsync. Still requires `MoveFileExW` with replace-existing and write-through flags for publication, and fails if it cannot complete it. This is a stronger request, not a power-loss test of the laptop, controller cache or SMB server. |
+
+**Permissions and diagnosis.** Set the access controls on dedicated data, backup and scratch roots as the worker account. `0600`/`0700` do not establish user-only access on NTFS. Windows snapshots must pass the owner/allow-entry ACL check; an unavailable check or broadly readable snapshot stays ineligible, not “fixed” by changing mode bits. `doctor -- memory` measures the nearest existing directory on the configured volume with `statfsSync` (Windows fallback: `GetDiskFreeSpaceExW`). For new data it checks create rights without creating anything. Without optional `koffi` it cannot verify the NTFS DACL; it says so. Preflight is not a guarantee against a later lock, full disk or mount change.
+
+Read the **operation and code** together: `fsync file (ENOSPC)` means free space; `rename (EBUSY)` means look for a file lock; `create directory (ENOTDIR)` means correct the configured path. Do not remove the DB, its safety records or locks as a diagnostic. If Local Control's worker fails during DB initialization it stops without automatic restart. Its private log, terminal and authenticated status render a fixed diagnosis, not the exception string, SQL, filenames, QR or provider output. If even the log is unwritable, the terminal/status still report the reason and the log-write failure.
+
+### Reproduction and regression inventory
+
+Baseline: arena head `2066c99`, disposable data, Node 22 on Linux, injected Windows file-handle and path semantics. **CONFIRMED** below means observed under that fault, not a claim of native Windows execution.
+
+| Case | Before the fix | Regression check |
+|---|---|---|
+| Fresh standalone worker, demo, simulator; directory handle denied | **CONFIRMED:** all three exited 1 before DB readiness under directory `EPERM`. **NOT REPRODUCED** in the opted-in guided Windows branch: it was already avoiding this handle. | [T100](../test/100-windows-storage.test.js): real dry worker, reopen, canned demo and separate simulator DB; unsupported directory open/flush vs fatal file/storage errors. |
+| Checkpoint on full volume / busy target | **CONFIRMED:** injected file flush lost its code and operation. A locked partial could also replace the rename error with a cleanup error. A second in-process `initDB()` could appear ready after a failed first commit. | T100: committed bytes, error identity, file flush before rename, explicit retry. [T87](../test/87-db-durability.test.js): dirty retry and crash/reopen. |
+| Guided init failure crosses worker boundary | **CONFIRMED:** file `ENOSPC` became a generic boot error in the parent/log. **NOT REPRODUCED:** unbounded Local Control retry; the prior cap already worked. | [T94](../test/94-local-first-run.test.js): real failed worker, one attempt, same allowlisted reason in log, terminal, and the status used by the UI. Other bounded retries still run. |
+| File-only sync and snapshot permission checks | **CONFIRMED:** denying a flush on a read-only Windows-style file handle refused a platform SQLite transaction. Standalone snapshot checks mistook emulated `0666` for the ACL. | T100: platform flush needs write access and never acknowledges a failed commit. T94: both Windows modes accept/reject according to the ACL; guided write-through failure is fatal. |
+| Paths and module entry points | **CONFIRMED:** URL `.pathname` produced `C:\C:\…`, retained `%20` and dropped UNC authority; manual `file://` CLI guards did not match. In a checkout/temp path with `#`, raw paths used as ESM imports also failed. Unavailable volume root could recurse to stack exhaustion. | T16/39/48/50/78/79/93/100: OS path ↔ file URL, drive, UNC, backslashes, spaces, `#`, real CLI entry and missing root. HTTP routes and Postgres URL database names remain URL paths. |
+| Doctor before first start | **CONFIRMED:** no free-space result if the data directory did not yet exist, and a non-directory parent was reported as a failed read-only DB check. **NOT REPRODUCED:** total lack of disk monitoring on a valid volume. | T100/T89: free space on existing ancestor, fallback, access denied vs corrupt, no probe file; NTFS ACL guidance. |
+| Unix-only test expectations | **CONFIRMED:** NTFS-style mode bits failed hook/proof/DB assertions. TerminateProcess-style exit status failed signal-name and graceful POSIX shutdown assertions. **NOT REPRODUCED:** a process leak in the Linux group-shutdown tests. | T50/59/62/68/72/76/80/81/87/88/93 and PG: only POSIX mode subchecks skip with a reason. T87/94/95 keep actual crash, restart, scoped-stop and descendant checks; NTFS junctions replace privileged directory symlinks. |
+
+**Sync-site audit (`src`, `platform`, `scripts`).** Directory sync is centralized in `src/utils/dbFiles.js` (new parents, rename); its other callers are the tenant-store quarantine, snapshot pruning and `commitForget` export cleanup. Regular-file fsync sites are `dbFiles.publish`, `src/services/tenantReports.js` (report temp), `platform/local/files.js` (exclusive control file) and `platform/db.js` (durable platform SQLite save). No script contains a separate fsync implementation.
+
+**Where to review the changes:**
+
+- Publication, diagnosis and free space: `src/utils/{db,dbFiles,dbErrors,windowsDbFiles}.js`, `src/services/health.js`, `platform/db.js`, `scripts/doctor.js`.
+- Worker-to-operator reporting: `platform/local/{worker,supervisor,worker-log}.js`. The existing UI renders the signed-in status field `lastExit.cause` as text; it needed no new endpoint.
+- File URLs and CLI entry: `src/eval/index.js`, `scripts/{eval,install-hooks,scan-secrets}.js`, tests 16/39/48/50/78/79. T53's fixture now measures its cooldown against its own send time, not the host wall clock.
+- Portability tests: the suites listed in the table, `test/posix.js`, `test/fixtures/{db-worker.mjs,windows-storage.cjs,windows-path-mount.cjs}`, and `platform/tests/postgres.test.js`. The native smoke entry is `scripts/windows-smoke.js` in `package.json`.
+
+**Run it.** On a Windows laptop with Node 22, Git and optional native dependencies installed, run `npm.cmd run test:windows-smoke` from a checkout private to the Windows account. It prints a verdict per group, exits nonzero on failure and uses disposable data, not a linked phone. `npm.cmd test` and `npm.cmd run eval` exercise the full offline suites (install ffmpeg for media coverage). On Linux, the same smoke command labels itself *portable checks only*. To replay the URL boundary on Node 22 in a Linux checkout containing spaces, use the following environment **only for testing**:
+
+```sh
+export NODE_OPTIONS="--require=\"$PWD/test/fixtures/windows-path-mount.cjs\""
+npm test && npm run eval
+unset NODE_OPTIONS
+```
+
+**Validation of implementation `c286853` (Linux, Node 22.22.3, fake data, ffmpeg available):**
+
+| Check | Linux | Drive/UNC path replay on Linux |
+|---|---:|---:|
+| `npm test` | 1,526 passed, 0 skipped | 1,526 passed, 0 skipped |
+| `npm run eval` (recorded chat / media / advisor) | 110 / 18 / 61 passed | 110 / 18 / 61 passed |
+| Platform DB checks / disposable TLS PostgreSQL suite | 23 / 157 passed | 23 / 157 passed |
+
+All three `test:windows-smoke` groups passed in **portable** mode. A Chromium check displayed the same `fsync file (ENOSPC)` action as the terminal and private log, with one worker attempt and zero external requests. One earlier Linux pass encountered an intermittent Node test-runner deserialization error in T59; the isolated suite and the unchanged full rerun passed. No assertion was disabled for it.
+
+The replay converts drive and UNC file URLs with Node's Windows rules, translates them back onto the host filesystem for I/O, and rejects directory fsync. It does not turn Linux into Windows. Only the target laptop can verify actual NTFS/SMB and inherited ACLs, Win32 file locks/antivirus, native write-through and available space, Job Object assignment and console closure. Check real QR readiness locally after backup; no live account, credentials or power-cut experiment is part of these tests.
 
 ## Test a restore without changing live data
 

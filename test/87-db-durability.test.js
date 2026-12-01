@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { noUnixSignal, posixModes } from './posix.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -20,24 +21,30 @@ function sandbox(t) {
     return { status: r.status, signal: r.signal, result: result && JSON.parse(result.slice(7)) };
   };
   const ok = (mode, ...args) => { const r = invoke(mode, ...args); assert.equal(r.status, 0); return r.result; };
-  return { data, file, env, invoke, ok };
+  const killed = mode => {
+    const r = invoke(mode);
+    assert.notEqual(r.status, 0); assert.equal(r.result, undefined); // abrupt exit, not a caught fixture failure
+    if (!noUnixSignal) assert.equal(r.signal, 'SIGKILL');
+    else t.diagnostic('SKIP SIGKILL name: Windows reports an exit status, not a POSIX signal.');
+  };
+  return { data, file, env, invoke, ok, killed };
 }
 
-test('a killed publisher exposes the old or new complete image, not its partial file', t => {
-  const { file, data, ok, invoke } = sandbox(t);
+test('a killed publisher exposes the old or new complete image, not its partial file', async t => {
+  const { file, data, ok, killed } = sandbox(t);
   ok('seed');
-  assert.equal(invoke('partial').signal, 'SIGKILL');
+  killed('partial');
   assert.equal(ok('open').rows, 1);
   assert.ok(!fs.readdirSync(data).some(f => f.includes('.partial-')));
-  assert.equal(invoke('afterRename').signal, 'SIGKILL');
+  killed('afterRename');
   assert.equal(ok('open').rows, 2);
-  assert.equal(fs.statSync(file + '.prev').mode & 0o777, 0o600);
+  await posixModes(t, () => assert.equal(fs.statSync(file + '.prev').mode & 0o777, 0o600));
   assert.equal(ok('read', 'assistant.db.prev').rows, 1);
 });
 
 test('acknowledged message, seen cache, pending reply and outbox survive SIGKILL', t => {
-  const { invoke, ok } = sandbox(t);
-  assert.equal(invoke('boundaries').signal, 'SIGKILL');
+  const { killed, ok } = sandbox(t);
+  killed('boundaries');
   const r = ok('open');
   assert.equal(r.rows, 1); assert.equal(r.seen, true); assert.equal(r.queued, 1); assert.equal(r.pending, true);
 });
@@ -45,25 +52,32 @@ test('acknowledged message, seen cache, pending reply and outbox survive SIGKILL
 test('ordinary writes coalesce, and the timer syncs the live temp before rename and its parent afterwards', t => {
   const { ok } = sandbox(t);
   const {writes, events} = ok('batch'); assert.equal(writes,0);
-  assert.deepEqual(events.slice(-3), ['sync live temp','publish live','sync dir']);
+  const expected = ['sync live temp','publish live'];
+  if (process.platform !== 'win32') expected.push('sync dir');
+  else assert.ok(!events.includes('sync dir'), 'Windows must not open a directory for fsync');
+  assert.deepEqual(events.slice(-expected.length), expected);
   assert.equal(events.filter(x=>x==='publish live').length,1);
   assert.equal(ok('read').rows,100);
 });
 
-test('permissions, fsync failure, dirty retry, explicit target and both termination signals', t => {
+test('permissions, fsync failure, dirty retry, explicit target and both termination signals', async t => {
   const { file, data, ok } = sandbox(t);
   ok('seed', 'simulator.db');
   assert.ok(!fs.existsSync(file));
   assert.equal(ok('ENOSPC').refused, true);
-  ok('SIGINT'); ok('SIGTERM');
-  assert.equal(ok('read').rows, 3);
-  fs.chmodSync(data, 0o755); fs.chmodSync(file, 0o644); fs.chmodSync(file+'.prev', 0o644);
-  ok('open');
-  assert.equal(fs.statSync(data).mode & 0o777, 0o700);
-  for (const n of fs.readdirSync(data)) assert.equal(fs.statSync(path.join(data, n)).mode & 0o777, 0o600);
+  ok('normalExit'); assert.equal(ok('read').rows, 2);
+  await t.test('SIGINT and SIGTERM flush pending rows', { skip: noUnixSignal }, () => {
+    ok('SIGINT'); ok('SIGTERM'); assert.equal(ok('read').rows, 4);
+  });
+  await posixModes(t, () => {
+    fs.chmodSync(data, 0o755); fs.chmodSync(file, 0o644); fs.chmodSync(file+'.prev', 0o644);
+    ok('open');
+    assert.equal(fs.statSync(data).mode & 0o777, 0o700);
+    for (const n of fs.readdirSync(data)) assert.equal(fs.statSync(path.join(data, n)).mode & 0o777, 0o600);
+  });
 });
 
-for (const bad of ['corrupt', 'truncated', 'empty']) test(`${bad} live file is preserved byte-for-byte; prefer verified previous`, t => {
+for (const bad of ['corrupt', 'truncated', 'empty']) test(`${bad} live file is preserved byte-for-byte; prefer verified previous`, async t => {
   const { data, file, ok } = sandbox(t);
   ok('seed'); ok('seed');
   const before = fs.readFileSync(file), broken = bad === 'corrupt' ? Buffer.from('synthetic-corruption') : before.subarray(0, bad === 'empty' ? 0 : before.length - 1);
@@ -72,7 +86,7 @@ for (const bad of ['corrupt', 'truncated', 'empty']) test(`${bad} live file is p
   const q = fs.readdirSync(data).filter(n => n.includes('.quarantine-'));
   assert.equal(q.length, 1);
   assert.ok(fs.readFileSync(path.join(data, q[0])).equals(broken));
-  assert.equal(fs.statSync(path.join(data, q[0])).mode & 0o777, 0o600);
+  await posixModes(t, () => assert.equal(fs.statSync(path.join(data, q[0])).mode & 0o777, 0o600));
   assert.equal(ok('open').rows, 1);
 });
 

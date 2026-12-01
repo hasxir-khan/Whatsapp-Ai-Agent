@@ -40,7 +40,8 @@ import {
 } from '../utils/db.js';
 
 import { quarantineFiles, recordSafety, restoreRecord, safetyState } from '../utils/tenantStore.js';
-import { readJson, regular } from '../utils/dbFiles.js';
+import { existingDirectory, readJson, regular } from '../utils/dbFiles.js';
+import { windowsDiskStats } from '../utils/windowsDbFiles.js';
 import { verifiedFile } from './dbBackup.js';
 
 // ── settings ────────────────────────────────────────────────
@@ -186,11 +187,19 @@ function diskCheck() {
   const { diskWarnPercent, diskBadPercent } = alertSettings();
   const unknown = { key: 'disk', kind: 'disk', severity: 'warn', ok: false,
     detail: `free space unavailable; warn ≤${diskWarnPercent}%, critical ≤${diskBadPercent}%` };
-  let stats;
-  try { stats = statfsImpl(path.dirname(dbFile())); } catch { return unknown; }
-  const total = Number(stats.bsize) * Number(stats.blocks);
-  const free = Number(stats.bsize) * Number(stats.bavail ?? stats.bfree);
-  if (!(total > 0) || !Number.isFinite(free)) return unknown;
+  let dir, total, free;
+  function read(stats) {
+    total = Number(stats.bsize) * Number(stats.blocks);
+    free = Number(stats.bsize) * Number(stats.bavail ?? stats.bfree);
+    return total > 0 && Number.isFinite(total) && Number.isFinite(free) && free >= 0;
+  }
+  try {
+    dir = existingDirectory(path.dirname(dbFile())); // first run: DATA_DIR may not exist
+    if (!read(statfsImpl(dir))) throw Error('unusable stats');
+  } catch {
+    if (!dir || process.platform !== 'win32') return unknown;
+    try { if (!read(windowsDiskStats(dir))) return unknown; } catch { return unknown; }
+  }
 
   const percentFree = Math.round((free / total) * 100);
   const detail = `${free} bytes (${percentFree}% free); warn ≤${diskWarnPercent}%, critical ≤${diskBadPercent}%`;

@@ -1,4 +1,7 @@
 #!/usr/bin/env node
+import { dedicatedDirectory, existingDirectory } from '../src/utils/dbFiles.js';
+import { checkCreateRights } from '../src/utils/windowsDbFiles.js';
+import { databaseFailure, during } from '../src/utils/dbErrors.js';
 import { databasePresence } from '../src/utils/dbPresence.js';
 import { useLocalControl } from '../platform/local/mode.js';
 import { readConfigJson } from '../src/config/json.js';
@@ -507,23 +510,38 @@ async function checkMedia() {
 
 async function checkMemory() {
   section('Memory (SQLite)');
+  let live = false;
+  if (process.platform === 'win32') info('NTFS access is controlled by Windows ACLs, not POSIX 0600/0700 modes. Use a private tenant directory.');
   try {
     const { initDB, dbStats, dbFile } = await import('../src/utils/db.js');
     const { databaseChecks } = await import('../src/services/health.js');
     for (const check of databaseChecks()) (check.ok ? info : warn)(`${check.kind}: ${check.detail}`);
     const presence = dbPresence(dbFile());
-    if (presence === 'new') { info('Live database missing; no previous state found. Created on first worker start.'); return; }
+    if (presence === 'new') {
+      const dir = dedicatedDirectory(path.dirname(dbFile())), parent = existingDirectory(dir);
+      try {
+        during('check directory access', () => process.platform === 'win32'
+          ? checkCreateRights(parent, parent !== dir)
+          : fs.accessSync(parent, fs.constants.W_OK | fs.constants.X_OK));
+      } catch (err) {
+        if (err.code !== 'MODULE_NOT_FOUND') throw err;
+        warn('Cannot verify NTFS create rights without koffi. Check the directory ACL as the worker account.');
+      }
+      info('Live database missing; no previous state found. First worker start will try to create it; doctor did not write a file.');
+      return;
+    }
     if (presence === 'missing' || presence === 'empty') {
       bad(presence === 'missing' ? 'Live database is missing; previous installation evidence exists.' : 'Live database is zero bytes, not a new database.');
       problems.push('Preserve the volume. In local control review Database needs attention; otherwise follow docs/tenant-database-safety.md.');
       return;
     }
+    live = true;
     await initDB({ readOnly: true });
     if (config.owner.profile?.features?.playbooks) for (const w of preferenceWarnings()) warn(w);
     const stats = dbStats();
     ok(`read-only integrity check passed — ${stats.contacts} contacts, ${stats.messages} messages, ${stats.leads} leads`);
-  } catch {
-    bad('Live database failed its read-only check; no files were changed.');
+  } catch (err) {
+    bad(`${live ? 'Live database failed its read-only check' : 'Cannot create or open the database'}; no files were changed. ${databaseFailure(err, 'preflight').message}`);
     problems.push('Preserve the volume; follow docs/tenant-database-safety.md. Do not delete or initialise data.');
   }
 }
@@ -1304,7 +1322,9 @@ async function checkOwnerDecisions() {
   const { proofDir } = await import('../src/services/paymentProofs.js');
   try {
     const fs = await import('node:fs');
-    if (fs.existsSync(proofDir())) {
+    if (fs.existsSync(proofDir()) && process.platform === 'win32') {
+      info('Proof files inherit NTFS permissions. Check the tenant folder ACL; POSIX modes do not establish privacy.');
+    } else if (fs.existsSync(proofDir())) {
       const mode = fs.statSync(proofDir()).mode & 0o777;
       if (mode & 0o077) warn(`the proof folder is ${mode.toString(8)} — it should be 700`);
       else ok('proof files live in the tenant folder, mode 700/600');

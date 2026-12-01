@@ -9,6 +9,7 @@
 // fail is worse than no harness: each negative control breaks one rule on
 // purpose and expects the matching check to catch it.
 
+import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
@@ -28,13 +29,23 @@ process.env.EVAL_DIR = sandbox;
 // points the bot at the throwaway directory.
 await import('../src/eval/evalEnv.js');
 
-const { runAll, GOLDEN_DIR } = await import('../src/eval/index.js');
+const { runAll, GOLDEN_DIR, goldenDirectory } = await import('../src/eval/index.js');
 const { evaluate } = await import('../src/eval/assertions.js');
 const { runScenario } = await import('../src/eval/run.js');
 const { ScriptedModel, LiveModel } = await import('../src/eval/model.js');
 const { loadScenarios, validateScenario } = await import('../src/eval/scenarioSchema.js');
 
-const repoRoot = new URL('..', import.meta.url).pathname;
+const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+
+test('golden directory is a filesystem path, including drive letters, escapes and UNC shares', () => {
+  for (const [moduleURL, root] of [
+    ['file:///C:/Fake%20shop%23two/src/eval/index.js', 'C:\\Fake shop#two'],
+    ['file://server/share/Fake%20shop/src/eval/index.js', '\\\\server\\share\\Fake shop'],
+  ]) {
+    const golden = goldenDirectory(moduleURL, { windows: true });
+    assert.equal(path.win32.join(golden, 'fixtures.json'), path.win32.join(root, 'test', 'golden', 'fixtures.json'));
+  }
+});
 
 /** Run the whole suite once and reuse it across the assertions below. */
 let suitePromise = null;
