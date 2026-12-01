@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { root, day, dir, zone, now, reports, store, dashboard, slug, db } from './fixtures/dashboard.js';
 const plans = await import('../platform/plans.js');
@@ -129,7 +130,7 @@ test('live runner wiring (simulated network): actual extracted frames, hard wire
       process.execPath,
       [
         '--import',
-        preload,
+        pathToFileURL(preload).href,
         'scripts/eval.js',
         '--media',
         '--live',

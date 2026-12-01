@@ -1,3 +1,4 @@
+import { posixModes } from './posix.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
@@ -125,7 +126,7 @@ test('cancellation retention day 0/15/25, pending deletion, timeout forgets only
   assert.equal(get('SELECT status FROM accounts WHERE id=?', [t.account.id]).status, 'active');
   catalog.configure({ retainAccounting: false });
 });
-test('mail failure never regrants; durable retry with stable idempotency key and real generated PDF, file copy private', async () => {
+test('mail failure never regrants; durable retry with stable idempotency key and real generated PDF, file copy private', async (ctx) => {
   const t = paid(start + 500 * DAY),
     now = start + 500 * DAY;
   let tries = 0,
@@ -154,7 +155,9 @@ test('mail failure never regrants; durable retry with stable idempotency key and
   assert.match(Buffer.from(second.attachments[0].content, 'base64').subarray(0, 5).toString(), /^%PDF-/);
   assert.equal(pay.history(t.slug)[0].payments.length, 1);
   const folder = path.join(process.env.PLATFORM_DIR, 'billing-mail', t.s.sid);
-  assert.equal(fs.statSync(path.join(folder, fs.readdirSync(folder)[0])).mode & 0o777, 0o600);
+  await posixModes(ctx, () => {
+    assert.equal(fs.statSync(path.join(folder, fs.readdirSync(folder)[0])).mode & 0o777, 0o600);
+  });
 });
 test('operator queue overdue clock, operational filters, reason-required comp/extend/change and accounting is cash-only', async () => {
   const now = Date.now() - 5 * DAY,

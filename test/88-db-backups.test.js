@@ -1,3 +1,4 @@
+import { posixModes } from './posix.js';
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
 import fs from 'node:fs';
@@ -45,8 +46,10 @@ test('snapshot includes dirty rows at capture, not later writes; daily is idempo
     const [record] = snapshots(file,{ mirror });
     const { db: copy } = verifySnapshot(SQL,record,namespace(file));
     assert.equal(scalar(copy,'SELECT COUNT(*) FROM messages'),1); copy.close();
-    assert.equal(fs.statSync(record.file).mode & 0o777, 0o600);
-    for (const d of [snapshotDir(file,{mirror}),path.dirname(snapshotDir(file,{mirror}))]) assert.equal(fs.statSync(d).mode & 0o777,0o700);
+    await posixModes(t, () => {
+      assert.equal(fs.statSync(record.file).mode & 0o777, 0o600);
+      for (const d of [snapshotDir(file,{mirror}),path.dirname(snapshotDir(file,{mirror}))]) assert.equal(fs.statSync(d).mode & 0o777,0o700);
+    });
   }
   assert.equal((await takeSnapshot({now})).skipped,true);
 });
@@ -67,8 +70,11 @@ test('forget during a backup rejects the obsolete candidate; new backups and exp
   db.setSetting('demo_api_key','synthetic-key-canary');
   process.env.PRIVACY_RETENTION_DAYS='1';
   assert.ok(!exportContact(other).text.includes(expired));
-  const ownerExport = db.writeExport(); assert.equal(fs.statSync(ownerExport).mode & 0o777,0o600);
-  assert.equal(fs.statSync(path.dirname(ownerExport)).mode & 0o777,0o700);
+  const ownerExport = db.writeExport();
+  await posixModes(t, () => {
+    assert.equal(fs.statSync(ownerExport).mode & 0o777,0o600);
+    assert.equal(fs.statSync(path.dirname(ownerExport)).mode & 0o777,0o700);
+  });
   const { ready, resume } = pauseRead(t);
   const started = takeSnapshot({now, force:true}); await ready;
   assert.equal(forgetContact(phone).ok,true); resume(); assert.equal((await started).ok,false);
@@ -102,14 +108,16 @@ test('off-volume erasure fence rejects a pre-forget restore even after loss of t
   assert.equal((await restoreTest({file:lost,mirror:true})).result,'passed');
 });
 
-test('scratch drill restores newest, checks row counts, fails closed on bad checksum and never overwrites live', async () => {
+test('scratch drill restores newest, checks row counts, fails closed on bad checksum and never overwrites live', async (ctx) => {
   const original = fs.readFileSync(file), [r] = snapshots(file);
   const scratch = path.join(root,'scratch');
   const drill = (...args) => spawnSync(process.execPath,['scripts/db-restore-test.js',...args],{env:process.env,encoding:'utf8'});
   const good = drill('--offsite','--scratch',scratch);
   assert.equal(good.status,0); assert.match(good.stdout,/PASS:.*contacts=\d+ messages=\d+ leads=\d+/);
-  assert.equal(fs.statSync(scratch).mode & 0o777,0o700);
-  assert.equal(fs.statSync(path.join(scratch,'assistant.db')).mode & 0o777,0o600);
+  await posixModes(ctx, () => {
+    assert.equal(fs.statSync(scratch).mode & 0o777,0o700);
+    assert.equal(fs.statSync(path.join(scratch,'assistant.db')).mode & 0o777,0o600);
+  });
   assert.equal(drill('--scratch',scratch).status,1); // already exists
   assert.equal((await restoreTest({scratch:path.join(data,'nested')})).result,'failed');
   const bytes = fs.readFileSync(r.file); fs.truncateSync(r.file,4096);
@@ -134,7 +142,7 @@ test('prune by embedded timestamp at 14 days, not mtime; leave adjacent tenants 
 
 test('cannot place backups inside data (including via symlink); a missing off-host mount is not a successful mirror', async () => {
   const local = process.env.DB_BACKUP_DIR, offsite = process.env.DB_BACKUP_OFFSITE_DIR;
-  const alias = path.join(root,'alias'); fs.symlinkSync(data,alias,'dir');
+  const alias = path.join(root,'alias'); fs.symlinkSync(data,alias,process.platform === 'win32' ? 'junction' : 'dir');
   try {
     for (const dir of [path.join(data,'backups'),path.join(alias,'backups')]) {
       process.env.DB_BACKUP_DIR=dir; assert.equal((await takeSnapshot({force:true})).ok,false);

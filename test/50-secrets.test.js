@@ -6,6 +6,7 @@
 // committed, a session folder added by `git add .`, a friend's number left in a
 // fixture — so the test asserts the *reason* as well as the exit code.
 
+import { posixModes } from './posix.js';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -19,7 +20,7 @@ const INSTALL = path.join(ROOT, 'scripts', 'install-hooks.js');
 
 /** A disposable repo that has the scanner in it, the way a checkout would. */
 function sandbox() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-secrets-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa hook # '));
   fs.mkdirSync(path.join(dir, 'scripts'), { recursive: true });
   fs.copyFileSync(SCANNER, path.join(dir, 'scripts', 'scan-secrets.js'));
   fs.copyFileSync(INSTALL, path.join(dir, 'scripts', 'install-hooks.js'));
@@ -147,14 +148,16 @@ test('--all scans the tree and --history walks every commit', () => {
   assert.match(history.out, /OpenAI-style key/);
 });
 
-test('npm run hooks writes an executable pre-commit that blocks a commit', () => {
+test('npm run hooks writes an executable pre-commit that blocks a commit', async (ctx) => {
   const box = sandbox();
   assert.equal(box.scan('--staged').code, 0, 'nothing staged yet');
 
   execFileSync('node', [path.join(box.dir, 'scripts', 'install-hooks.js')], { cwd: box.dir, encoding: 'utf8' });
   const hook = path.join(box.dir, '.git', 'hooks', 'pre-commit');
   assert.ok(fs.existsSync(hook), 'the hook exists');
-  assert.ok(fs.statSync(hook).mode & 0o111, 'and it is executable');
+  await posixModes(ctx, () => {
+    assert.ok(fs.statSync(hook).mode & 0o111, 'and it is executable');
+  });
   assert.match(fs.readFileSync(hook, 'utf8'), /scan-secrets\.js --staged/);
 
   // The real thing: a commit with a key in it is refused by git itself.

@@ -8,6 +8,7 @@
 // you run again after a fresh clone if the prepare script was skipped.
 
 import fs from 'node:fs';
+import { pathToFileURL } from 'node:url';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 
@@ -54,7 +55,7 @@ function install() {
   return target;
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     install();
   } catch (err) {

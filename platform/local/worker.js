@@ -96,6 +96,8 @@ process.once('message', async (m) => {
       {
         type: 'failed',
         code: e?.code || 'boot',
+        phase: e?.phase,
+        operation: e?.operation,
       },
       () => process.exit(1)
     );

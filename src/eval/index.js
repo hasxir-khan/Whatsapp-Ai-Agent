@@ -7,6 +7,7 @@
 // Importing the sandbox first is not optional: src/core/llm.js reads config at
 // import time, and a config read before EVAL_DIR is set points at the real data
 // directory. Every harness entry point does it for that reason.
+import { fileURLToPath } from 'node:url';
 import './evalEnv.js';
 import path from 'node:path';
 import { loadScenarios } from './scenarioSchema.js';
@@ -14,7 +15,10 @@ import { evaluate } from './assertions.js';
 import { ScriptedModel, LiveModel } from './model.js';
 import { summarise, buildReport } from './report.js';
 
-export const GOLDEN_DIR = new URL('../../test/golden/', import.meta.url).pathname;
+export function goldenDirectory(moduleURL = import.meta.url, options) {
+  return fileURLToPath(new URL('../../test/golden/', moduleURL), options);
+}
+export const GOLDEN_DIR = goldenDirectory();
 
 export function scenarioDir(dir) {
   return dir || path.resolve(GOLDEN_DIR);

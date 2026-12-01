@@ -8,6 +8,7 @@
 //
 // Everything here is fake data: 92300… numbers that belong to nobody, a fake LLM
 // provider that never opens a socket, and a scratch data directory per run.
+import { posixModes } from './posix.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
@@ -406,7 +407,7 @@ test('a password reset kills every other session', async () => {
 });
 
 // ── 4. provisioning ────────────────────────────────────────
-test('creating an assistant provisions a real tenant, once', async () => {
+test('creating an assistant provisions a real tenant, once', async (ctx) => {
   const auth = await signupAndLogin('provision@example.com', 'a long enough password');
   const created = await provisionFor(auth, { name: 'Cha Cha Chai', number: '923001112233' });
   assert.equal(created.status, 201, created.raw);
@@ -418,8 +419,10 @@ test('creating an assistant provisions a real tenant, once', async () => {
   for (const sub of ['config', 'data', 'sessions', 'tmp']) {
     assert.ok(fs.existsSync(path.join(dir, sub)), `${sub} exists`);
   }
-  const stat = fs.statSync(path.join(dir, '.env'));
-  assert.equal(stat.mode & 0o077, 0, 'the .env is 0600');
+  await posixModes(ctx, () => {
+    const stat = fs.statSync(path.join(dir, '.env'));
+    assert.equal(stat.mode & 0o077, 0, 'the .env is 0600');
+  });
 
   const env = adminPanel.readTenantEnv('cha-cha-chai');
   assert.ok(env.DASHBOARD_TOKEN, 'a dashboard token is generated');
@@ -1175,13 +1178,15 @@ test('the help texts the wizard shows come from owner.example.json', () => {
   assert.match(help['business.hours'], /hours|Daily/i);
 });
 
-test('the platform database is 0600 and lives outside every tenant folder', () => {
+test('the platform database is 0600 and lives outside every tenant folder', async (ctx) => {
   db.flush();
   const file = db.currentFile();
   assert.ok(file.startsWith(platformDir), 'its own directory');
   assert.ok(!file.startsWith(tenantsDir), 'never inside a tenant');
-  const mode = fs.statSync(file).mode & 0o777;
-  assert.equal(mode, 0o600);
+  await posixModes(ctx, () => {
+    const mode = fs.statSync(file).mode & 0o777;
+    assert.equal(mode, 0o600);
+  });
 });
 
 test('the sql is written once and can be re-targeted at Postgres', () => {

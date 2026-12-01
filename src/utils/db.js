@@ -12,6 +12,7 @@ import { writeFloor } from './dbSnapshots.js';
 import { TenantStore, safetyState } from './tenantStore.js';
 import { privateDir, publish, regular, syncDir } from './dbFiles.js';
 import { GENERATION, applyExpiry, generation, namespace, openImage, setInternal, suppressionKey } from './dbImages.js';
+import { databaseFailure, during } from './dbErrors.js';
 import { expiryPolicy } from './dbPolicy.js';
 import { config } from '../config/env.js';
 
@@ -818,6 +819,20 @@ export async function initDB({ file = DB_FILE, readOnly = false } = {}) {
     if (file !== dbFile() || readOnly !== readonly) throw new Error('Database already open in another mode');
     return db;
   }
+  try { return await openDatabase(file, readOnly); } catch (err) {
+    // A failed first checkpoint must not leave an apparently ready singleton.
+    // No timer or exit writer has been installed yet. Keep the attempted file
+    // for recovery diagnostics; a later explicit start must load it again.
+    db?.close();
+    db = null;
+    dirty = false;
+    erasure = null;
+    if (err.code === 'DB_RECOVERY_REQUIRED') throw err;
+    throw databaseFailure(err, 'initialization');
+  }
+}
+
+async function openDatabase(file, readOnly) {
   SQL = await initSqlJs();
   store = new TenantStore(file, SQL);
   readonly = readOnly;
@@ -946,11 +961,12 @@ function configureWriter() {
 function persist(initial = false) {
   if (readonly) throw new Error('Read-only database');
   dirty = true; // also retry a failed forced checkpoint
-  let bytes;
-  try { bytes = db.export(); } finally { configureWriter(); }
-  if (initial) openImage(SQL, bytes, { floor: erasure || store.floor, tenant: namespace(dbFile()) }).close();
-  try { store.save(bytes, { initial, erasure }); }
-  catch { throw new Error('Database checkpoint failed; check free space and permissions'); }
+  try {
+    let bytes;
+    try { bytes = during('export image', () => db.export()); } finally { configureWriter(); }
+    if (initial) during('verify image', () => openImage(SQL, bytes, { floor: erasure || store.floor, tenant: namespace(dbFile()) }).close());
+    store.save(bytes, { initial, erasure });
+  } catch (err) { throw databaseFailure(err, 'checkpoint'); }
   dirty = false;
   erasure = null;
 }
@@ -960,13 +976,13 @@ export function saveDB(force = false) {
 }
 
 function flushOnExit() {
-  try { saveDB(); } catch { console.error('Database shutdown checkpoint failed'); process.exitCode = 1; }
+  try { saveDB(); } catch (err) { console.error(databaseFailure(err, 'checkpoint').message); process.exitCode = 1; }
 }
 
 export function startAutoSave() {
   if (saveTimer || readonly) return;
   saveTimer = setInterval(() => {
-    try { saveDB(); } catch { console.error('Database checkpoint failed; will retry'); }
+    try { saveDB(); } catch (err) { console.error(databaseFailure(err, 'checkpoint').message, 'Will retry.'); }
   }, 15_000);
   saveTimer.unref?.();
 }

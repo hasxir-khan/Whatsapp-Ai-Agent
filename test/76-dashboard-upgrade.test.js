@@ -1,5 +1,6 @@
 // Two boundaries not covered by HTTP fixtures: upgrade a pre-report v2 store,
 // and move a generated tenant journal between separate OS processes.
+import { posixModes } from './posix.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -40,7 +41,7 @@ const historic = 'legacy-studio',
   doc = 'private-file-' + businessNumber + '.txt';
 const view = (s, page, options = {}) => dashboard(s, page, new URLSearchParams(options), { owner: true });
 
-test('v2 upgrade: durable blind lookup, resume and undo, including filenames, database freelist and missing-volume rollback', async () => {
+test('v2 upgrade: durable blind lookup, resume and undo, including filenames, database freelist and missing-volume rollback', async (ctx) => {
   const p = await provisioning.provisionTenant({
     slug: historic,
     name: 'Legacy studio',
@@ -113,10 +114,12 @@ test('v2 upgrade: durable blind lookup, resume and undo, including filenames, da
   });
   assert.equal(db.get('SELECT before FROM settings_undo').before, 'tenant-backup');
   assert.deepEqual(admin.readTenantUndo(historic, token), edits);
-  assert.equal(
-    fs.statSync(path.join(admin.tenantDir(historic), 'data', 'backups', `change-${token}.json`)).mode & 0o777,
-    0o600,
-  );
+  await posixModes(ctx, () => {
+    assert.equal(
+      fs.statSync(path.join(admin.tenantDir(historic), 'data', 'backups', `change-${token}.json`)).mode & 0o777,
+      0o600,
+    );
+  });
   assert.equal(
     (await import('../platform/settings.js')).undoSettings({ slug: historic, accountId: owner.id, token }).ok,
     true,

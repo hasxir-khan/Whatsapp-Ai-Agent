@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -38,8 +39,8 @@ const { resetBreakers } = await import('../src/services/agents.js');
 const { buildVoiceNote, configuredVoice } = await import('../src/services/tts.js');
 const { exportContact } = await import('../src/services/privacy.js');
 const { __setFetch } = await import('../src/core/llm.js');
-const files = new URL('./fixtures/media/', import.meta.url),
-  f = (n) => path.join(files.pathname, n),
+const files = fileURLToPath(new URL('./fixtures/media/', import.meta.url)),
+  f = (n) => path.join(files, n),
   bytes = (n) => fs.readFileSync(f(n));
 const origFetch = globalThis.fetch,
   tenant = config.tenant.slug;

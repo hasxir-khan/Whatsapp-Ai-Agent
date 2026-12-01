@@ -1,5 +1,6 @@
 // Phase 7 part 2 integration. Real disk, SQLite, HTTP router and provider wire
 // format; fake credentials, provider transport and WhatsApp lifecycle.
+import { posixModes } from './posix.js';
 import { test, after, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -185,7 +186,7 @@ test('real onboarding gate, server-attested test and owner pause/resume includin
   assert.equal((await t.call('/resume',{})).data.error,'paused');
 });
 
-test('catalogue writes to effective bot paths, validates before writing, honors plan gates, backs up privately, undoes profile AND env', async () => {
+test('catalogue writes to effective bot paths, validates before writing, honors plan gates, backs up privately, undoes profile AND env', async (ctx) => {
   const t = await tenant(); const read = () => admin.readTenantProfile(t.slug), old = read();
   assert.ok((await t.call('/settings')).data.groups[0].entries.some((e) => e.disabled && e.gate.upgradeTo));
   const denied = await t.call('/settings',{patch:{'voice.mode':'match_voice','business.city':'Changed'}}); assert.equal(denied.status,403); assert.equal(read().business.city,old.business.city);
@@ -197,7 +198,9 @@ test('catalogue writes to effective bot paths, validates before writing, honors 
     'conversation.scope':'business_only','conversation.replyTiming':{targetMinMs:500,targetMaxMs:1500},'voice.mode':'off'}});
   assert.equal(applied.status,200,applied.raw); assert.deepEqual(read().business.intake.fields,fields); assert.equal(read().business.tone.replyTiming.targetMinMs,500);
   assert.equal(admin.readTenantEnv(t.slug).VOICE_REPLY_MODE,'off');
-  assert.equal(fs.statSync(path.join(admin.tenantDir(t.slug),'data','backups',applied.data.backup)).mode & 0o777,0o600);
+  await posixModes(ctx, () => {
+    assert.equal(fs.statSync(path.join(admin.tenantDir(t.slug),'data','backups',applied.data.backup)).mode & 0o777,0o600);
+  });
   for (const patch of [{'business.hours':'Wrong','conversation.scope':'nonsense'},{'agents.0.instructions':'A'.repeat(401)},{'intake.fields':Array(13).fill(fields[0])},
     {'intake.fields':[{...fields[0],askIf:{field:'missing',equals:'x'}}]}, {'business.llm.key':'no'}]) {
     assert.equal((await t.call('/settings',{patch})).status,400); assert.equal(read().business.hours,'Weekdays 10–5');
@@ -334,13 +337,16 @@ test('expiry queues behind worker transitions and rechecks state; cannot launch 
   assert.equal((await t.call('/connect/start',{})).status,409);assert.equal((await t.call('/pairing',{})).status,409);assert.equal((await t.call('/resume',{})).status,409);
 });
 
-test('operator export needs two opt-ins, writes only a new private file and never prints credentials',async()=>{
+test('operator export needs two opt-ins, writes only a new private file and never prints credentials',async (ctx) =>{
   const {spawnSync}=await import('node:child_process'); const t=await tenant(), key=fake(); await t.call('/keys',{provider:'groq',key});
   const run=(name,flag,allow='')=>spawnSync(process.execPath,['platform/scripts/exportKeys.js',t.slug,path.join(root,name),...(flag?['--with-keys']:[])],{env:{...process.env,PLATFORM_ALLOW_KEY_EXPORT:allow},encoding:'utf8',timeout:5000});
   assert.equal(run('safe.json',false,'1').status,0);assert.ok(!fs.readFileSync(path.join(root,'safe.json'),'utf8').includes(key));
   assert.equal(run('refused.json',true).status,1);assert.equal(fs.existsSync(path.join(root,'refused.json')),false);
   const opted=run('private.json',true,'1'); assert.equal(opted.status,0);assert.ok(!`${opted.stdout}${opted.stderr}`.includes(key));assert.equal(JSON.parse(fs.readFileSync(path.join(root,'private.json')))[0].key,key);
-  assert.equal(fs.statSync(path.join(root,'private.json')).mode&0o777,0o600);assert.equal(run('safe.json',true,'1').status,1);
+  await posixModes(ctx, () => {
+    assert.equal(fs.statSync(path.join(root,'private.json')).mode&0o777,0o600);
+  });
+  assert.equal(run('safe.json',true,'1').status,1);
 });
 
 test('an old worker finishing after an in-place rotation with identical last four cannot set the new key’s health', async () => {

@@ -7,6 +7,7 @@
 //
 // The routes are exercised with a fake req/res: no sockets, no ports, nothing
 // to be flaky at 3am.
+import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
@@ -481,7 +482,7 @@ test('the inbox tells the truth about which brain the demo is using', async () =
 test('the demo folder and the owner profile stay out of git', async () => {
   const { execFileSync } = await import('node:child_process');
   const ignored = execFileSync('git', ['check-ignore', 'config/owner.json', 'demo/data/assistant.db', 'tenants/x/.env'], {
-    cwd: new URL('..', import.meta.url).pathname,
+    cwd: fileURLToPath(new URL('..', import.meta.url)),
     encoding: 'utf8',
   });
   assert.match(ignored, /config\/owner\.json/);

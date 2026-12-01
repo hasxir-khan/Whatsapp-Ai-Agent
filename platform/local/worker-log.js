@@ -3,6 +3,7 @@
 // known diagnostics into fixed local text; unknown lines reveal no characters.
 import fs from 'node:fs';
 import path from 'node:path';
+import { databaseReason } from '../../src/utils/dbErrors.js';
 import { regularPath } from './files.js';
 
 const causes = new Map(
@@ -37,6 +38,13 @@ const lineRules = [
   [/Shutting down…/, 'Worker shutting down.'],
 ];
 function redact(line) {
+  // Keep the operation even for shutdown/autosave stderr (no failure IPC).
+  // Reconstruct the entire line; never copy the suffix from the child.
+  const db = /^Database (checkpoint|initialization) failed: ([a-z ]{1,32}) \(([A-Z0-9_]{1,32})\)\./.exec(line);
+  if (db) {
+    const reason = databaseReason({ phase: db[1], operation: db[2], code: db[3] });
+    if (reason) return reason;
+  }
   for (const [code, reason] of causes) if (code.length >= 5 && line.includes(code)) return reason;
   return lineRules.find(([re]) => re.test(line))?.[1] || '[private output omitted]';
 }

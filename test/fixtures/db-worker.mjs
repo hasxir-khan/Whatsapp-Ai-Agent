@@ -61,10 +61,12 @@ try {
     db.saveDB(); // dirty bit survived the error
     emit({ refused });
   }
-  if (['SIGINT', 'SIGTERM'].includes(mode)) {
+  if (mode === 'normalExit' || ['SIGINT', 'SIGTERM'].includes(mode)) {
     db.run('INSERT INTO messages(number,role,content) VALUES(?,?,?)', [number, 'user', 'synthetic']);
-    setInterval(() => {}, 1000); // successful shutdown must actually terminate
-    process.kill(process.pid, mode);
+    if (mode !== 'normalExit') {
+      setInterval(() => {}, 1000); // successful shutdown must actually terminate
+      process.kill(process.pid, mode);
+    }
   } else if (['read','open','seed'].includes(mode)) {
     emit({ rows: db.countMessages(number), queued: db.dueOutbox().length, seen: !!db.recallIncoming('synthetic-id'), pending: !!db.getPending(number),
       source: safetyState(file).integrity?.source, suppressed: db.isOptedOut('12025550182') && !!db.getContact('12025550182')?.is_blocked });

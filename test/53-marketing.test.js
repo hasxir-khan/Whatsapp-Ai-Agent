@@ -298,12 +298,13 @@ test('a promo batch goes through growth.js, so quiet hours and caps still bind',
 
   const sock = fakeSock();
   // 15:00 Karachi — outside the quiet window, so the transport may be used.
-  const batch = await M.promoSendBatch({ transport: sock, now: new Date('2026-11-17T10:00:00Z'), delayMs: 0 });
+  const now = new Date('2026-11-17T10:00:00Z');
+  const batch = await M.promoSendBatch({ transport: sock, now, delayMs: 0 });
   assert.ok(batch.ok);
   assert.ok(batch.sent >= 1, batch.text);
 
   // The same contact is not messaged twice by the gap rule.
-  const again = M.audienceFor('vip', { now: new Date() });
+  const again = M.audienceFor('vip', { now }); // measure the gap at the fixture send time
   assert.equal(again.held.recent_promo >= 1, true);
 });
 

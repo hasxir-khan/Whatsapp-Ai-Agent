@@ -21,6 +21,7 @@
 
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import { pathToFileURL } from 'node:url';
 import path from 'node:path';
 
 const ALLOW = /scan-secrets:allow/;
@@ -275,6 +276,6 @@ function main(argv) {
   return code;
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   process.exit(main(process.argv));
 }

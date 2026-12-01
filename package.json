@@ -28,6 +28,7 @@
     "eval": "node scripts/eval.js",
     "chat": "node scripts/simulate.js",
     "session": "node scripts/session-backup.js",
+    "test:windows-smoke": "node scripts/windows-smoke.js",
     "test": "node --test test/*.test.js platform/tests/legal*.test.js",
     "benchmark:dashboard": "node scripts/benchmark-dashboard.mjs",
     "hooks": "node scripts/install-hooks.js",

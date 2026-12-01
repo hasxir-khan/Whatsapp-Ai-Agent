@@ -8,6 +8,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 
 const ROOT = process.cwd();
+const configURL = new URL('../src/config/env.js', import.meta.url).href;
 const CLI = path.join(ROOT, 'scripts', 'tenant.js');
 const work = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-tenants-'));
 
@@ -83,7 +84,7 @@ test('the app loads that tenant\'s own business profile', () => {
     [
       '--input-type=module',
       '-e',
-      `import { config } from ${JSON.stringify(path.join(ROOT, 'src', 'config', 'env.js'))};
+      `import { config } from ${JSON.stringify(configURL)};
        console.log(JSON.stringify({
          tenant: config.tenant.slug,
          name: config.owner.name,
@@ -119,7 +120,7 @@ test('the app loads that tenant\'s own business profile', () => {
 test('the default install still works exactly as before', () => {
   const probe = spawnSync(
     process.execPath,
-    ['--input-type=module', '-e', `import { config } from ${JSON.stringify(path.join(ROOT, 'src', 'config', 'env.js'))}; console.log(config.tenant.slug)`],
+    ['--input-type=module', '-e', `import { config } from ${JSON.stringify(configURL)}; console.log(config.tenant.slug)`],
     { cwd: ROOT, encoding: 'utf8', env: { ...process.env, TENANT: '', CONFIG_DIR: '' } }
   );
   assert.equal(probe.status, 0, probe.stderr);

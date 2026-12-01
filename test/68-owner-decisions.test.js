@@ -11,6 +11,7 @@
 //
 // Fake data only: fixture numbers, a temporary data folder, no network.
 
+import { posixModes } from './posix.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -729,14 +730,16 @@ test('an opted-out customer is never messaged by the dues loop', async () => {
 // 7. privacy
 // ════════════════════════════════════════════════════════════
 
-test('proof files are stored 0600 inside the tenant folder', async () => {
+test('proof files are stored 0600 inside the tenant folder', async (ctx) => {
   clean();
   const saved = proofs.saveProofFile({ buffer: Buffer.from('not really a png'), mimetype: 'image/jpeg', now: new Date() });
   const full = path.join(proofs.proofDir(), saved.file);
   assert.ok(full.startsWith(proofs.proofDir()));
   assert.ok(fs.existsSync(full));
-  const mode = fs.statSync(full).mode & 0o777;
-  assert.equal(mode & 0o077, 0, `mode is ${mode.toString(8)}`);
+  await posixModes(ctx, () => {
+    const mode = fs.statSync(full).mode & 0o777;
+    assert.equal(mode & 0o077, 0, `mode is ${mode.toString(8)}`);
+  });
 });
 
 test('retention deletes the file but keeps the accounting row', async () => {
