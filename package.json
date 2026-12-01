@@ -89,7 +89,7 @@
     "koffi": "3.3.8"
   },
   "devDependencies": {
-    "@napi-rs/canvas": "^0.1.80",
+    "@napi-rs/canvas": "^1.2.1",
     "jsqr": "^1.4.0",
     "pngjs": "^7.0.0"
   }
