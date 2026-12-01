@@ -74,6 +74,16 @@ npm test && npm run eval
 unset NODE_OPTIONS
 ```
 
+**Validation of implementation `c286853` (Linux, Node 22.22.3, fake data, ffmpeg available):**
+
+| Check | Linux | Drive/UNC path replay on Linux |
+|---|---:|---:|
+| `npm test` | 1,526 passed, 0 skipped | 1,526 passed, 0 skipped |
+| `npm run eval` (recorded chat / media / advisor) | 110 / 18 / 61 passed | 110 / 18 / 61 passed |
+| Platform DB checks / disposable TLS PostgreSQL suite | 23 / 157 passed | 23 / 157 passed |
+
+All three `test:windows-smoke` groups passed in **portable** mode. A Chromium check displayed the same `fsync file (ENOSPC)` action as the terminal and private log, with one worker attempt and zero external requests. One earlier Linux pass encountered an intermittent Node test-runner deserialization error in T59; the isolated suite and the unchanged full rerun passed. No assertion was disabled for it.
+
 The replay converts drive and UNC file URLs with Node's Windows rules, translates them back onto the host filesystem for I/O, and rejects directory fsync. It does not turn Linux into Windows. Only the target laptop can verify actual NTFS/SMB and inherited ACLs, Win32 file locks/antivirus, native write-through and available space, Job Object assignment and console closure. Check real QR readiness locally after backup; no live account, credentials or power-cut experiment is part of these tests.
 
 ## Test a restore without changing live data
