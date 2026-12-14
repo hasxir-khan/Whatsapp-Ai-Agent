@@ -66,15 +66,15 @@
   "license": "MIT",
   "dependencies": {
     "@hapi/boom": "^9.1.4",
-    "@xmldom/xmldom": "0.8.15",
+    "@xmldom/xmldom": "0.9.12",
     "ajv": "8.20.0",
     "arabic-persian-reshaper": "^1.0.1",
     "dotenv": "^16.4.5",
     "franc": "^6.2.0",
     "jsonc-parser": "3.3.1",
-    "jszip": "3.10.1",
+    "jszip": "3.10.2",
     "pdf-parse": "^2.4.5",
-    "pdfkit": "^0.20.2",
+    "pdfkit": "^0.21.0",
     "pg": "^8.23.1",
     "pino": "^9.5.0",
     "qrcode": "^1.5.4",
@@ -86,7 +86,7 @@
     "@whiskeysockets/baileys": "^6.7.9",
     "@xenova/transformers": "^2.17.2",
     "ffmpeg-static": "^5.2.0",
-    "koffi": "3.3.8"
+    "koffi": "3.5.0"
   },
   "devDependencies": {
     "@napi-rs/canvas": "^0.1.80",
